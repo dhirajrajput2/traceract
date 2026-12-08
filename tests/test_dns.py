@@ -72,6 +72,17 @@ class DnsLayerTests(unittest.TestCase):
         self.assertEqual(r.data["canonical_name"], "example.cdn.net")
         self.assertEqual(r.data["zone"], "example.com")
 
+    def test_ns_through_cname_is_not_the_hosts_own_zone(self):
+        # www.example.com ek CNAME hai: uska NS-query resolver ko example.com ke NS laata hai (CNAME follow).
+        # Tool ko zone "www.example.com" nahi, "example.com" dikhana chahiye.
+        r = self.run_dns("www.example.com", {
+            ("www.example.com", "A"): answer("www.example.com", "A", "www.example.com. 300 IN A 1.2.3.4"),
+            ("www.example.com", "AAAA"): dns.resolver.NoAnswer(),
+            ("www.example.com", "NS"): answer("example.com", "NS", "example.com. 300 IN NS ns1.example.com."),
+            ("example.com", "NS"): answer("example.com", "NS", "example.com. 300 IN NS ns1.example.com."),
+        })
+        self.assertEqual(r.data["zone"], "example.com")
+
     def test_nxdomain(self):
         resolver = FakeResolver({("nope.example", "A"): dns.resolver.NXDOMAIN()})
         r = dns_layer.run(parse_target("nope.example"), resolver=resolver)

@@ -190,15 +190,29 @@ def run(target: Target, timeout: float = 5.0, prior: list[LayerResult] | None = 
         tls.close()
 
     # ---- Pass 2: verify ON -> OpenSSL ka verdict ----
+    # Pass 2 ek NAYA connection hai. Network flaky ho toh wo atak sakta hai, aur wo "cert kharab hai"
+    # nahi, "verdict nahi mil paya" hai. Isliye non-cert errors pe ek baar retry, phir bhi na bane toh
+    # VERIFY_INCONCLUSIVE (cert ka data bacha rehta hai, par koi jhootha cert-verdict nahi).
     strict = ssl.create_default_context(cafile=cafile) if cafile else ssl.create_default_context()
-    try:
-        tls2, _ = _handshake(ip, target.port, target.host, target.host_is_ip, strict, timeout)
-        tls2.close()
-        data["verified"] = True
-        return LayerResult(layer=LAYER, ok=True, duration_ms=hs_ms, data=data)
-    except Exception as exc:
-        kind, message = classify_exc(exc)
-        data["verified"] = False
-        data["verify_error"] = {"kind": kind, "message": message}
-        return LayerResult(layer=LAYER, ok=False, duration_ms=hs_ms, data=data,
-                           error=f"{kind}: {message}", error_kind=kind)
+    last_kind, last_message = "ERROR", ""
+    for _attempt in range(2):
+        try:
+            tls2, _ = _handshake(ip, target.port, target.host, target.host_is_ip, strict, timeout)
+            tls2.close()
+            data["verified"] = True
+            return LayerResult(layer=LAYER, ok=True, duration_ms=hs_ms, data=data)
+        except ssl.SSLCertVerificationError as exc:      # asli cert verdict: retry ka matlab nahi
+            kind, message = classify_exc(exc)
+            data["verified"] = False
+            data["verify_error"] = {"kind": kind, "message": message}
+            return LayerResult(layer=LAYER, ok=False, duration_ms=hs_ms, data=data,
+                               error=f"{kind}: {message}", error_kind=kind)
+        except Exception as exc:                          # network/handshake problem: ek baar aur try
+            last_kind, last_message = classify_exc(exc)
+
+    message = (f"got the certificate, but the verification handshake failed twice "
+               f"({last_kind}: network problem, not a certificate verdict)")
+    data["verified"] = None
+    data["verify_error"] = {"kind": "VERIFY_INCONCLUSIVE", "message": message}
+    return LayerResult(layer=LAYER, ok=False, duration_ms=hs_ms, data=data,
+                       error=f"VERIFY_INCONCLUSIVE: {message}", error_kind="VERIFY_INCONCLUSIVE")

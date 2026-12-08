@@ -72,6 +72,8 @@ def _tls_lines(r: LayerResult) -> list[str]:
         lines.append("verified     yes (trusted by this machine's CA store)")
     elif d.get("verified") is False:
         lines.append("verified     NO: " + d["verify_error"]["message"])
+    elif d.get("verify_error"):
+        lines.append("verified     ? " + d["verify_error"]["message"])
     return lines
 
 

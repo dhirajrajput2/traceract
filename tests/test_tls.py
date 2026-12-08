@@ -145,6 +145,30 @@ class TlsTests(unittest.TestCase):
         self.assertFalse(r.ok)
         self.assertIn(r.error_kind, ("HANDSHAKE_FAILED", "RESET"))
 
+    def test_flaky_verification_handshake_is_inconclusive_not_a_cert_verdict(self):
+        # Pass 1 chalne do, Pass 2 (har retry) mein server chup rahe: ye cert-verdict nahi hona chahiye.
+        calls = {"n": 0}
+        real = tls_layer._handshake
+
+        def flaky(ip, port, host, host_is_ip, ctx, timeout):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                return real(ip, port, host, host_is_ip, ctx, timeout)
+            raise socket.timeout()
+
+        srv = TlsServer(*self.selfsigned)
+        tls_layer._handshake = flaky
+        try:
+            r = tls_layer.run(parse_target(f"https://localhost:{srv.port}"), 5, prior=prior_for(),
+                              cafile=self.cafile)
+        finally:
+            tls_layer._handshake = real
+            srv.close()
+        self.assertEqual(r.error_kind, "VERIFY_INCONCLUSIVE")
+        self.assertIsNone(r.data["verified"])
+        self.assertTrue(r.data["cert"]["self_issued"])     # cert ka data bacha hai
+        self.assertEqual(calls["n"], 3)                     # pass 1 + 2 koshishein
+
     def test_http_scheme_skips(self):
         r = tls_layer.run(parse_target("http://example.com"), 3, prior=prior_for())
         self.assertTrue(r.ok); self.assertTrue(r.data["skipped"])

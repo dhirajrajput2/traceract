@@ -86,6 +86,8 @@ def _query(resolver, name: str, rdtype: str) -> dict:
         "records": [rdata.to_text().rstrip(".") for rdata in answer],
         "cname_chain": _cname_chain(answer),
         "ttl": answer.rrset.ttl if answer.rrset is not None else None,
+        # jawab kis naam ka hai? CNAME follow hua ho toh queried naam se alag hoga (NS ke liye zaroori)
+        "owner": answer.rrset.name.to_text().rstrip(".").lower() if answer.rrset is not None else None,
     }
 
 
@@ -98,7 +100,9 @@ def _find_nameservers(resolver, host: str) -> dict:
     for i in range(len(labels) - 1):
         zone = ".".join(labels[i:])
         result = _query(resolver, zone, "NS")
-        if result["ok"]:
+        # www.github.com CNAME hai: uska NS-query CNAME follow karke github.com ke NS laata hai.
+        # Owner name queried zone se match na kare toh ye us zone ka apex nahi hai, upar chadho.
+        if result["ok"] and result.get("owner") in (None, zone.lower()):
             return {"zone": zone, "nameservers": sorted(result["records"]), "ns_ms": _ms(start)}
     return {"zone": None, "nameservers": [], "ns_ms": _ms(start)}
 
