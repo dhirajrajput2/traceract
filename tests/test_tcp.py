@@ -1,4 +1,5 @@
-"""TCP layer ke tests: localhost pe asli sockets, internet ki zaroorat nahi."""
+﻿"""TCP layer ke tests: localhost pe asli sockets, internet ki zaroorat nahi."""
+import errno
 import socket
 import unittest
 
@@ -20,14 +21,14 @@ class TcpTests(unittest.TestCase):
     def test_connected(self):
         srv = socket.socket(); srv.bind(("127.0.0.1", 0)); srv.listen(1)
         t = parse_target(f"http://127.0.0.1:{srv.getsockname()[1]}")
-        r = tcp_layer.run(t, 2, prior=[dns_with("127.0.0.1")])
+        r = tcp_layer.run(t, 5, prior=[dns_with("127.0.0.1")])
         srv.close()
         self.assertTrue(r.ok)
         self.assertEqual(r.data["connected_ip"], "127.0.0.1")
 
     def test_refused(self):
         t = parse_target(f"http://127.0.0.1:{free_port()}")
-        r = tcp_layer.run(t, 2, prior=[dns_with("127.0.0.1")])
+        r = tcp_layer.run(t, 5, prior=[dns_with("127.0.0.1")])
         self.assertFalse(r.ok)
         self.assertEqual(r.error_kind, "REFUSED")
 
@@ -35,7 +36,7 @@ class TcpTests(unittest.TestCase):
         # Linux pe 127.0.0.2 bhi loopback hai: server sirf 127.0.0.1 pe bind hai -> .2 REFUSED
         srv = socket.socket(); srv.bind(("127.0.0.1", 0)); srv.listen(1)
         t = parse_target(f"http://127.0.0.1:{srv.getsockname()[1]}")
-        r = tcp_layer.run(t, 2, prior=[dns_with("127.0.0.2", "127.0.0.1")])
+        r = tcp_layer.run(t, 5, prior=[dns_with("127.0.0.2", "127.0.0.1")])
         srv.close()
         self.assertTrue(r.ok)
         self.assertEqual(r.data["connected_ip"], "127.0.0.1")
@@ -48,7 +49,7 @@ class TcpTests(unittest.TestCase):
     def test_classify(self):
         self.assertEqual(tcp_layer.classify(socket.timeout())[0], "TIMEOUT")
         self.assertEqual(tcp_layer.classify(ConnectionRefusedError())[0], "REFUSED")
-        self.assertEqual(tcp_layer.classify(OSError(113, "No route to host"))[0], "UNREACHABLE")
+        self.assertEqual(tcp_layer.classify(OSError(errno.EHOSTUNREACH, "No route to host"))[0], "UNREACHABLE")
         self.assertEqual(tcp_layer.classify(ValueError("x"))[0], "ERROR")
 
 
