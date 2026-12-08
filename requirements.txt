@@ -1,0 +1,5 @@
+dnspython>=2.4
+rich>=13.0
+# aage ke stages ke liye (abhi use nahi ho rahe):
+# cryptography   -> Stage 3 (TLS cert parsing)
+# pyyaml         -> Stage 5 (detection signatures)

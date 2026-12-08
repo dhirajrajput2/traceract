@@ -1,0 +1,25 @@
+"""Layers ko order mein chalao. Pehli failure pe ruk jao -- DNS fail hua to TCP ka sawal hi nahi."""
+from __future__ import annotations
+
+from typing import Callable
+
+from .layers import dns_layer, tcp_layer
+from .models import LayerResult, Target
+
+# Naya stage = yaha ek line. (tls_layer, http_layer baad mein judenge)
+LAYERS: list[tuple[str, Callable[..., LayerResult]]] = [
+    ("dns", dns_layer.run),
+    ("tcp", tcp_layer.run),
+]
+
+
+def run_pipeline(target: Target, timeout: float = 5.0, on_result=None) -> list[LayerResult]:
+    results: list[LayerResult] = []
+    for _name, run in LAYERS:
+        result = run(target, timeout=timeout, prior=results)  # prior = ab tak ke results
+        results.append(result)
+        if on_result:
+            on_result(result)  # turant dikhao, poore pipeline ka wait mat karo
+        if not result.ok:
+            break
+    return results
