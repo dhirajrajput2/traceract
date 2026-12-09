@@ -1,4 +1,4 @@
-﻿"""TCP layer ke tests: localhost pe asli sockets, internet ki zaroorat nahi."""
+"""TCP layer ke tests: localhost pe asli sockets, internet ki zaroorat nahi."""
 import errno
 import socket
 import unittest
@@ -41,6 +41,15 @@ class TcpTests(unittest.TestCase):
         self.assertTrue(r.ok)
         self.assertEqual(r.data["connected_ip"], "127.0.0.1")
         self.assertEqual(len(r.data["warnings"]), 1)
+
+    def test_headline_time_is_until_first_connect_not_total_of_all_ips(self):
+        srv = socket.socket(); srv.bind(("127.0.0.1", 0)); srv.listen(5)
+        t = parse_target(f"http://127.0.0.1:{srv.getsockname()[1]}")
+        r = tcp_layer.run(t, 5, prior=[dns_with("127.0.0.1", "127.0.0.1", "127.0.0.1")])
+        srv.close()
+        self.assertEqual(len(r.data["attempts"]), 3)                 # saare IPs abhi bhi try hote hain
+        self.assertEqual(r.duration_ms, r.data["attempts"][0]["ms"])  # headline = pehla successful connect
+        self.assertGreaterEqual(r.data["total_all_ips_ms"], r.duration_ms)
 
     def test_no_dns_result(self):
         r = tcp_layer.run(parse_target("example.com"), 2, prior=[])

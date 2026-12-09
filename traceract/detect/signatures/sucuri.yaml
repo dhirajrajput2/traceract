@@ -1,0 +1,18 @@
+# Sucuri WAF/CDN. seen: docs.
+component: sucuri
+role: waf
+rules:
+  - source: http.header
+    name: server
+    regex: '^Sucuri'
+    confidence: high
+    seen: docs
+  - source: http.header
+    name: 'x-sucuri-.*'
+    confidence: high
+    seen: docs
+  - source: http.body
+    regex: 'Sucuri WebSite Firewall|Access Denied - Sucuri'
+    confidence: high
+    seen: docs
+    note: "Sucuri ka block page."

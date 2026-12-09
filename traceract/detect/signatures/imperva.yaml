@@ -1,0 +1,27 @@
+# Imperva / Incapsula. seen: docs.
+component: imperva
+role: waf
+rules:
+  - source: http.cookie
+    name: 'visid_incap_\d+|incap_ses_\d+_\d+|nlbi_\d+'
+    confidence: high
+    seen: docs
+  - source: http.header
+    name: x-iinfo
+    confidence: high
+    seen: docs
+  - source: http.header
+    name: x-cdn
+    regex: 'Imperva|Incapsula'
+    confidence: high
+    seen: docs
+  - source: dns.cname
+    regex: '\.incapdns\.net$'
+    role: cdn
+    confidence: high
+    seen: docs
+  - source: http.body
+    regex: 'Incapsula incident ID|_Incapsula_Resource'
+    confidence: high
+    seen: docs
+    note: "Imperva ka block/challenge page."

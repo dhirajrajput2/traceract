@@ -1,0 +1,14 @@
+# Firewall: header se nahi, TCP ke BEHAVIOUR se infer hota hai. Isliye confidence hamesha low.
+component: firewall
+role: firewall
+rules:
+  - source: tcp.failure
+    regex: '^TIMEOUT$'
+    confidence: low
+    seen: docs
+    note: "Koi jawab nahi aaya: packet DROP hua ho sakta hai. Host down ya packet loss bhi ho sakta hai. Prove nahi hota."
+  - source: tcp.failure
+    regex: '^UNREACHABLE$'
+    confidence: low
+    seen: docs
+    note: "ICMP unreachable ya route nahi: REJECT rule ya routing problem."

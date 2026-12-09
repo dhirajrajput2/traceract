@@ -113,6 +113,106 @@ class DetectTests(unittest.TestCase):
         self.assertEqual(summarize(ev)[0]["confidence"], "medium")
 
 
+def tcp(*kinds):
+    return LayerResult(layer="tcp", ok=False, error="x", data={
+        "attempts": [{"ip": f"10.0.0.{i}", "ok": k is None, "kind": k} for i, k in enumerate(kinds, 1)]})
+
+
+# aws.amazon.com ka asli run (tere paste kiye output se, 2026-12-09)
+AWS = [
+    dns(cnames=[("aws.amazon.com", "tp.8e49140c2-frontier.amazon.com"),
+                ("tp.8e49140c2-frontier.amazon.com", "dr49lng3n1n2s.cloudfront.net")],
+        ns=["ns-1447.awsdns-52.org"]),
+    http(hop([("content-type", "text/html;charset=utf-8"), ("server", "Server"),
+              ("x-cache", "Miss from cloudfront"),
+              ("via", "1.1 080f0f4293eb18c5c10e07837c1c5416.cloudfront.net (CloudFront)"),
+              ("x-amz-cf-id", "CBTkuGXCq2fAGKXNkGzzT4c-FWq-Y-6QTcmuBAW7As8pYz0DbSh7tw=="),
+              ("x-amz-cf-pop", "BOM78-P4")], cookies=["aws-priv", "aws_lang"])),
+]
+
+
+class Stage6Tests(unittest.TestCase):
+    def components(self, results):
+        return {s["component"]: s for s in summarize(detect(results))}
+
+    def test_aws_real_output_is_cloudfront_only(self):
+        c = self.components(AWS)
+        self.assertEqual(list(c), ["cloudfront"])
+        self.assertEqual((c["cloudfront"]["confidence"], c["cloudfront"]["signals"]), ("high", 5))
+
+    def test_server_header_masked_by_aws_gives_no_false_positive(self):
+        # aws.amazon.com ne 'server: Server' bheja: koi component isse match nahi hona chahiye
+        self.assertFalse(by_signal(detect(AWS), "header server"))
+
+    def test_x_served_by_marketing_site_is_not_fastly(self):
+        # asli cloudflare.com ne 'x-served-by: marketing-site' bheja. Fastly nahi hai.
+        self.assertNotIn("fastly", self.components(CLOUDFLARE))
+
+    def test_fastly_node_name_pattern(self):
+        c = self.components([http(hop([("x-served-by", "cache-bom4721-BOM"), ("x-timer", "S1796795138.1,VS0,VE2")]))])
+        self.assertEqual(c["fastly"]["confidence"], "medium")
+        self.assertEqual(c["fastly"]["signals"], 2)
+
+    def test_fastly_request_id_is_high(self):
+        c = self.components([http(hop([("X-Fastly-Request-ID", "abc")]))])
+        self.assertEqual(c["fastly"]["confidence"], "high")
+
+    def test_varnish_alone_is_not_fastly(self):
+        c = self.components([http(hop([("via", "1.1 varnish (Varnish/6.0)"), ("x-varnish", "123 456")]))])
+        self.assertEqual(list(c), ["varnish"])
+
+    def test_akamai(self):
+        c = self.components([dns(cnames=[("www.example.com", "www.example.com.edgekey.net")]),
+                             http(hop([("server", "AkamaiGHost"), ("X-Akamai-Transformed", "9 0 0 pmb=mRUM,1")],
+                                      cookies=["ak_bmsc"]))])
+        self.assertEqual(c["akamai"]["confidence"], "high")
+        self.assertGreaterEqual(c["akamai"]["signals"], 4)
+
+    def test_akamai_block_page_reference(self):
+        ev = detect([http(hop([], status=403, body='Access Denied. Reference #18.2d351ab8.1557333295.a4e16ab'))])
+        b = by_signal(ev, "body matches")[0]
+        self.assertEqual((b.component, b.role, b.confidence), ("akamai", "waf", "medium"))
+
+    def test_sucuri(self):
+        c = self.components([http(hop([("Server", "Sucuri/Cloudproxy"), ("X-Sucuri-ID", "11005")]))])
+        self.assertEqual(c["sucuri"]["confidence"], "high")
+
+    def test_imperva(self):
+        c = self.components([dns(cnames=[("a.com", "x.incapdns.net")]),
+                             http(hop([("X-Iinfo", "1-2-3 NNNN CT(0 0 0)")], cookies=["visid_incap_123", "incap_ses_9_123"]))])
+        self.assertEqual(c["imperva"]["confidence"], "high")
+        self.assertEqual(c["imperva"]["signals"], 3)   # cname, x-iinfo, cookies (ek rule, do cookies)
+
+    def test_aws_alb_cookie_only_is_medium_load_balancer(self):
+        ev = detect([http(hop([("server", "nginx")], cookies=["AWSALB", "AWSALBCORS"]))])
+        alb = [e for e in ev if e.component == "aws-alb"]
+        self.assertEqual((alb[0].role, alb[0].confidence), ("load-balancer", "medium"))
+
+    def test_alb_error_server_header(self):
+        c = self.components([http(hop([("server", "awselb/2.0")], status=502))])
+        self.assertEqual(c["aws-alb"]["confidence"], "high")
+
+    def test_tcp_timeout_is_low_confidence_firewall_guess(self):
+        ev = detect([tcp("TIMEOUT", "TIMEOUT")])
+        self.assertEqual(len(ev), 1)
+        self.assertEqual((ev[0].component, ev[0].role, ev[0].confidence, ev[0].layer),
+                         ("firewall", "firewall", "low", "tcp"))
+        self.assertEqual(ev[0].raw, "TIMEOUT on 2 IPs")
+
+    def test_tcp_refused_is_not_a_firewall(self):
+        self.assertEqual(detect([tcp("REFUSED")]), [])
+
+    def test_low_confidence_is_never_upgraded(self):
+        self.assertEqual(summarize(detect([tcp("TIMEOUT")]))[0]["confidence"], "low")
+
+    def test_all_shipped_components_have_at_least_one_rule_and_a_note_for_low(self):
+        for s in load_signatures():
+            self.assertTrue(s["rules"])
+            for r in s["rules"]:
+                if r["confidence"] == "low":
+                    self.assertTrue(r.get("note"), f"{s['file']}: low-confidence rule needs a note explaining limits")
+
+
 class SignatureFileTests(unittest.TestCase):
     def write(self, text):
         tmp = tempfile.TemporaryDirectory()

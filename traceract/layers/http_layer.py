@@ -50,7 +50,10 @@ def _ms(start: float) -> float:
 
 def parse_set_cookie(raw: str) -> dict:
     parts = [p.strip() for p in raw.split(";")]
-    name = parts[0].split("=", 1)[0]
+    name, _, value = parts[0].partition("=")
+    # Cookie ki VALUE kabhi save nahi karte: session token ho sakta hai, aur --report share hoti hai.
+    # Detection ko sirf naam aur flags chahiye.
+    safe_raw = "; ".join([f"{name}=<{len(value)} chars hidden>"] + parts[1:])
     flags, samesite = [], None
     for p in parts[1:]:
         key, _, val = p.partition("=")
@@ -59,7 +62,7 @@ def parse_set_cookie(raw: str) -> dict:
             samesite = val.strip()
         elif key in ("secure", "httponly"):
             flags.append(key)
-    return {"name": name, "flags": flags, "samesite": samesite, "raw": raw}
+    return {"name": name, "flags": flags, "samesite": samesite, "raw": safe_raw}
 
 
 def _snippet(body: bytes, content_type: str | None) -> str | None:

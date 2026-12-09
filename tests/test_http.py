@@ -1,4 +1,4 @@
-﻿"""HTTP layer ke tests: localhost pe asli HTTP/HTTPS servers, internet ki zaroorat nahi."""
+"""HTTP layer ke tests: localhost pe asli HTTP/HTTPS servers, internet ki zaroorat nahi."""
 import socket
 import ssl
 import threading
@@ -97,6 +97,10 @@ class HttpTests(unittest.TestCase):
         self.assertEqual([c["name"] for c in h["cookies"]], ["a", "b"])        # duplicate Set-Cookie bache
         self.assertEqual(h["cookies"][0]["flags"], ["secure", "httponly"])
         self.assertEqual(h["cookies"][0]["samesite"], "Lax")
+        # cookie ki VALUE report mein nahi jaati (session token leak na ho)
+        self.assertNotIn("a=1", h["cookies"][0]["raw"])
+        self.assertIn("hidden", h["cookies"][0]["raw"])
+        self.assertIn("Secure", h["cookies"][0]["raw"])
         self.assertIn("hello", h["body_snippet"])
 
     def test_redirect_chain_is_followed_manually(self):

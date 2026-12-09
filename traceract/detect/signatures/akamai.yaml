@@ -1,0 +1,39 @@
+# Akamai. SAARE rules seen: docs -- is tool ne abhi koi asli Akamai site nahi dekhi.
+component: akamai
+role: cdn
+rules:
+  - source: dns.cname
+    regex: '(edgekey|edgesuite|akamaiedge)\.net$|\.akamai\.net$|\.akamaized\.net$'
+    confidence: high
+    seen: docs
+  - source: http.header
+    name: server
+    regex: '^AkamaiGHost$'
+    confidence: high
+    seen: docs
+    note: "Har Akamai site ye header nahi bhejti (kuch hide karti hain)."
+  - source: http.header
+    name: 'x-akamai-.*'
+    confidence: high
+    seen: docs
+  - source: http.header
+    name: akamai-grn
+    confidence: high
+    seen: docs
+  - source: http.header
+    name: x-cache
+    regex: 'akamai'
+    confidence: high
+    seen: docs
+  - source: http.cookie
+    name: 'ak_bmsc|bm_sz|bm_sv|_abck'
+    role: waf
+    confidence: medium
+    seen: docs
+    note: "Akamai Bot Manager cookies: security feature chal raha hai, WAF rules ka saboot nahi."
+  - source: http.body
+    regex: 'Reference #\d+\.[0-9a-f]+\.\d+\.[0-9a-f]+'
+    role: waf
+    confidence: medium
+    seen: docs
+    note: "Akamai ke error/access-denied page ka reference number. Har Akamai error WAF block nahi hota."

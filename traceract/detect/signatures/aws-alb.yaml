@@ -1,0 +1,15 @@
+# AWS Application Load Balancer. seen: docs.
+component: aws-alb
+role: load-balancer
+rules:
+  - source: http.cookie
+    name: 'AWSALB|AWSALBCORS|AWSALBAPP-\d+'
+    confidence: medium
+    seen: docs
+    note: "ALB ka sticky-session cookie. Classic ELB ka cookie AWSELB hota hai (alag)."
+  - source: http.header
+    name: server
+    regex: '^awselb/'
+    confidence: high
+    seen: docs
+    note: "Aksar ALB ke apne error responses pe dikhta hai, normal responses pe nahi."

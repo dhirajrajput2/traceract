@@ -1,0 +1,24 @@
+# Fastly. seen: docs. NOTE: 'x-served-by' akele Fastly ka saboot NAHI hai: cloudflare.com ke marketing site ne
+# asli mein 'x-served-by: marketing-site' bheja (2026-12-09). Isliye sirf Fastly jaisa value pattern match hota hai.
+component: fastly
+role: cdn
+rules:
+  - source: dns.cname
+    regex: '\.fastly\.net$|\.fastlylb\.net$'
+    confidence: high
+    seen: docs
+  - source: http.header
+    name: 'x-fastly-.*|fastly-.*'
+    confidence: high
+    seen: docs
+  - source: http.header
+    name: x-served-by
+    regex: '^cache-[a-z0-9]+-[A-Za-z]{3,4}'
+    confidence: medium
+    seen: docs
+    note: "Fastly ka cache node naam format (cache-<id>-<POP>). Value pattern pe, header ke naam pe nahi."
+  - source: http.header
+    name: x-timer
+    regex: '^S\d+\.\d+,VS\d+'
+    confidence: medium
+    seen: docs

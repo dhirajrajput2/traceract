@@ -11,7 +11,7 @@ Signature file format:
     role: cdn                      # default role (rule override kar sakta hai)
     rules:
       - source: http.header        # dns.nameserver | dns.cname | tls.issuer | tls.san
-        name: cf-ray               #   | http.header | http.cookie | http.body
+        name: cf-ray               #   | tcp.failure | http.header | http.cookie | http.body
         regex: '^cloudflare$'      # (optional) value pe re.search; na ho toh sirf "maujood hai"
         confidence: high           # high | medium | low
         seen: live                 # live = asli site ke response mein dekha | docs = docs/yaad se, abhi dekha nahi
@@ -28,7 +28,8 @@ import yaml
 from ..models import Evidence, LayerResult
 
 SIGNATURE_DIR = Path(__file__).parent / "signatures"
-SOURCES = {"dns.nameserver", "dns.cname", "tls.issuer", "tls.san", "http.header", "http.cookie", "http.body"}
+SOURCES = {"dns.nameserver", "dns.cname", "tcp.failure", "tls.issuer", "tls.san", "http.header", "http.cookie",
+           "http.body"}
 CONFIDENCE_RANK = {"high": 3, "medium": 2, "low": 1}
 ROLES = {"cdn", "waf", "reverse-proxy", "load-balancer", "firewall", "origin", "dns-provider"}
 SEEN = {"live", "docs"}
@@ -87,6 +88,10 @@ def _observations(results: list[LayerResult]):
                 yield "dns.nameserver", None, "dns", "", ns
             for c in d.get("cname_chain", []):
                 yield "dns.cname", None, "dns", c.get("name", ""), c.get("target", "")
+        elif r.layer == "tcp":
+            for a in d.get("attempts", []):
+                if not a.get("ok") and a.get("kind"):
+                    yield "tcp.failure", None, "tcp", a.get("ip", ""), a["kind"]
         elif r.layer == "tls":
             cert = d.get("cert") or {}
             for v in (cert.get("issuer_cn"), cert.get("issuer_org")):
@@ -112,6 +117,8 @@ def _signal(rule: dict, key: str, value: str) -> str:
         return "NS (nameserver)"
     if src == "dns.cname":
         return "CNAME target"
+    if src == "tcp.failure":
+        return "TCP failure"
     if src == "tls.issuer":
         return "cert issuer"
     if src == "tls.san":
@@ -152,6 +159,9 @@ def detect(results: list[LayerResult], signatures: list[dict] | None = None) -> 
             more = len({h[3] for h in hits}) - 1 if layer == "dns" else 0
             if more > 0:
                 raw += f"  (+{more} more)"
+            if layer == "tcp":   # value sabka same hota hai (TIMEOUT), isliye IPs ginte hain
+                n = len({h[2] for h in hits})
+                raw = f"{value} on {n} IP{'s' if n != 1 else ''}"
             found.append(Evidence(component=sig["component"], role=rule.get("role", sig["role"]),
                                   layer=layer, signal=signal, confidence=rule["confidence"], raw=raw))
     found.sort(key=lambda e: (-CONFIDENCE_RANK[e.confidence], e.component, e.layer, e.signal))
