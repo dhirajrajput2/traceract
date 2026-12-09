@@ -3,14 +3,15 @@ from __future__ import annotations
 
 from typing import Callable
 
-from .layers import dns_layer, tcp_layer, tls_layer
+from .layers import dns_layer, http_layer, tcp_layer, tls_layer
 from .models import LayerResult, Target
 
-# Naya stage = yaha ek line. (http_layer baad mein judega)
+# Naya stage = yaha ek line. (detection engine alag hai, layers yahi 4 hain)
 LAYERS: list[tuple[str, Callable[..., LayerResult]]] = [
     ("dns", dns_layer.run),
     ("tcp", tcp_layer.run),
     ("tls", tls_layer.run),
+    ("http", http_layer.run),
 ]
 
 

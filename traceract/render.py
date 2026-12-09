@@ -77,7 +77,38 @@ def _tls_lines(r: LayerResult) -> list[str]:
     return lines
 
 
-_FORMATTERS = {"dns": _dns_lines, "tcp": _tcp_lines, "tls": _tls_lines}
+_INTERESTING = ("server", "via", "x-cache", "cf-ray", "cf-cache-status", "x-served-by", "x-amz-cf-id",
+                "x-powered-by", "content-type", "location", "alt-svc")
+
+
+def _http_lines(r: LayerResult) -> list[str]:
+    d = r.data
+    lines = []
+    for i, h in enumerate(d.get("hops", []), 1):
+        if "error" in h:
+            lines.append(f"hop {i}  {h['url']}")
+            lines.append(f"        FAILED: {h['error']}: {h['message']}")
+            continue
+        lines.append(f"hop {i}  {h['status']} {h['reason']}   {h['url']}")
+        lines.append(f"        connect {h['connect_ms']} ms   ttfb {h['ttfb_ms']} ms   {h['http_version']}   via {h['ip']}")
+        seen = {}
+        for k, v in h["headers"]:
+            if k.lower() in _INTERESTING:
+                seen.setdefault(k.lower(), v)
+        for k, v in seen.items():
+            lines.append(f"        {k}: {v[:90]}")
+        for c in h["cookies"]:
+            flags = ",".join(c["flags"]) or "no flags"
+            lines.append(f"        cookie {c['name']}  ({flags})")
+        if h["status"] >= 400 and h.get("body_snippet"):
+            snippet = " ".join(h["body_snippet"].split())[:140]
+            lines.append(f"        body: {snippet}")
+    for w in d.get("warnings", []):
+        lines.append("WARNING      " + w)
+    return lines
+
+
+_FORMATTERS = {"dns": _dns_lines, "tcp": _tcp_lines, "tls": _tls_lines, "http": _http_lines}
 
 
 def _default_lines(r: LayerResult) -> list[str]:
