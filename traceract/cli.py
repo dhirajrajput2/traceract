@@ -6,8 +6,9 @@ import json
 import sys
 from dataclasses import asdict
 
+from .detect.engine import SignatureError, detect
 from .pipeline import run_pipeline
-from .render import console, render_result, render_target
+from .render import console, render_evidence, render_result, render_target
 from .target import TargetError, parse_target
 
 
@@ -42,9 +43,17 @@ def main(argv: list[str] | None = None) -> int:
         print("\ninterrupted", file=sys.stderr)
         return 130
 
+    evidence = []
+    try:
+        evidence = detect(results)
+    except SignatureError as exc:  # kharab signature file se tool crash nahi hona chahiye
+        console.print(f"[yellow]detection skipped: {exc}[/yellow]")
+    render_evidence(evidence, http_ran=any(r.layer == "http" for r in results))
+
     if args.report:
         with open(args.report, "w", encoding="utf-8") as f:
-            json.dump({"target": asdict(target), "results": [asdict(r) for r in results]}, f, indent=2)
+            json.dump({"target": asdict(target), "results": [asdict(r) for r in results],
+                       "evidence": [asdict(e) for e in evidence]}, f, indent=2)
         console.print(f"report saved: {args.report}")
 
     return 0 if all(r.ok for r in results) else 1

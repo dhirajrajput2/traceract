@@ -1,0 +1,33 @@
+# AWS CloudFront. seen: docs = AWS docs/yaad se likha, is tool ne abhi asli CloudFront site pe dekha NAHI.
+component: cloudfront
+role: cdn
+rules:
+  - source: http.header
+    name: x-amz-cf-id
+    confidence: high
+    seen: docs
+  - source: http.header
+    name: x-amz-cf-pop
+    confidence: high
+    seen: docs
+    note: "Edge location ka code (jaise BOM52-P1)."
+  - source: http.header
+    name: via
+    regex: 'CloudFront'
+    confidence: high
+    seen: docs
+  - source: http.header
+    name: x-cache
+    regex: 'cloudfront'
+    confidence: high
+    seen: docs
+  - source: http.header
+    name: server
+    regex: '^CloudFront$'
+    confidence: high
+    seen: docs
+    note: "Aksar sirf error responses pe aata hai."
+  - source: dns.cname
+    regex: '\.cloudfront\.net$'
+    confidence: high
+    seen: docs

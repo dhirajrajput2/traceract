@@ -1,5 +1,4 @@
 dnspython>=2.4
 rich>=13.0
 cryptography>=42.0   # Stage 3: cert parsing
-# aage ke stages ke liye (abhi use nahi ho rahe):
-# pyyaml         -> Stage 5 (detection signatures)
+pyyaml>=6.0          # Stage 5: detection signatures

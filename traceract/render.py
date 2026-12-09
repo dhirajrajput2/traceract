@@ -127,3 +127,30 @@ def render_result(r: LayerResult) -> None:
     for line in _FORMATTERS.get(r.layer, _default_lines)(r):
         console.print("           " + escape(line))
     console.print()
+
+
+_CONF_STYLE = {"high": "bold green", "medium": "yellow", "low": "dim"}
+
+
+def render_evidence(evidence, http_ran: bool = True) -> None:
+    """Detection ka output. Confidence hamesha saath dikhta hai: low ko fact ki tarah nahi dikhana."""
+    from .detect.engine import summarize
+
+    if not evidence:
+        if http_ran:
+            console.print("[bold]EVIDENCE[/bold]  no known CDN/WAF/proxy signature matched.")
+            console.print("          (that does NOT mean none exists: a proxy can strip its headers)")
+            console.print()
+        return
+    console.print("[bold]EVIDENCE[/bold]")
+    for e in evidence:
+        style = _CONF_STYLE.get(e.confidence, "")
+        console.print(f" [{style}]{e.confidence:<6}[/{style}] {escape(e.component):<11} {escape(e.role):<13} "
+                      f"{escape(e.layer):<5} {escape(e.signal)} = {escape(e.raw)}")
+    console.print()
+    for s in summarize(evidence):
+        style = _CONF_STYLE.get(s["confidence"], "")
+        console.print(f"[bold]DETECTED[/bold]  {escape(s['component'])}  "
+                      f"([{style}]{s['confidence']}[/{style}], {s['signals']} signal"
+                      f"{'s' if s['signals'] != 1 else ''}; roles: {escape(', '.join(s['roles']))})")
+    console.print()

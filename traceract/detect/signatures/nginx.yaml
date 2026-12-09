@@ -1,0 +1,11 @@
+# nginx. seen: live = asli site ke response mein dekha (badssl.com ka 'server: nginx/1.10.3' curl se dekha).
+# Sirf "kuch nginx bol raha hai" -- edge hai ya origin, ye header se nahi pata chalta.
+component: nginx
+role: reverse-proxy
+rules:
+  - source: http.header
+    name: server
+    regex: '^nginx'
+    confidence: medium
+    seen: live
+    note: "Cloudflare/CDN ke peeche bhi dikh sakta hai (origin ka header), aur origin ke aage proxy ho toh proxy ka. Edge ya origin: unclear."

@@ -1,0 +1,37 @@
+# Cloudflare. seen: live = tool ne asli cloudflare.com pe dekha (2026-12-09).
+component: cloudflare
+role: cdn
+rules:
+  - source: dns.nameserver
+    regex: '(^|\.)cloudflare\.com$'
+    role: dns-provider
+    confidence: high
+    seen: live
+    note: "DNS Cloudflare ke paas hai. Ye ALAG baat hai ki traffic proxy hota hai ya nahi (DNS-only mode bhi hota hai)."
+  - source: http.header
+    name: cf-ray
+    confidence: high
+    seen: live
+    note: "Sirf Cloudflare edge ye header lagata hai. Suffix (jaise -BOM) us data center ka airport code hai."
+  - source: http.header
+    name: server
+    regex: '^cloudflare$'
+    confidence: high
+    seen: live
+  - source: http.header
+    name: cf-cache-status
+    confidence: high
+    seen: live
+    note: "Cache layer ne jawab diya ya forward kiya (HIT/MISS/DYNAMIC...)."
+  - source: http.cookie
+    name: '__cf_bm'
+    role: waf
+    confidence: medium
+    seen: live
+    note: "Bot Management cookie: Cloudflare ke security features chal rahe hain. 'WAF rules active' ka saboot nahi."
+  - source: http.body
+    regex: 'Attention Required! \| Cloudflare|Sorry, you have been blocked'
+    role: waf
+    confidence: high
+    seen: docs
+    note: "Cloudflare ka block page. Abhi asli block page pe dekha nahi."
