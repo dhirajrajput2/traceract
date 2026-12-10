@@ -63,8 +63,12 @@ def _check_rule(rule: dict, where: str) -> dict:
 
 def load_signatures(directory: Path | str | None = None) -> list[dict]:
     directory = Path(directory) if directory else SIGNATURE_DIR
+    files = sorted(directory.glob("*.yaml"))
+    if not files:
+        # Installed package mein package-data chhoot gaya ho toh yahi hota hai: "koi CDN nahi mila" jaisa jhoot nahi
+        raise SignatureError(f"no signature files (*.yaml) found in {directory}")
     sigs = []
-    for path in sorted(directory.glob("*.yaml")):
+    for path in files:
         try:
             doc = yaml.safe_load(path.read_text(encoding="utf-8"))
         except yaml.YAMLError as exc:

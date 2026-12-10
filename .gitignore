@@ -6,3 +6,7 @@ report*.json
 *.json
 
 report*.md
+
+*.egg-info/
+build/
+dist/
