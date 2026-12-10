@@ -7,12 +7,12 @@ rules:
     role: dns-provider
     confidence: high
     seen: live
-    note: "DNS Cloudflare ke paas hai. Ye ALAG baat hai ki traffic proxy hota hai ya nahi (DNS-only mode bhi hota hai)."
+    note: "DNS is hosted at Cloudflare. That is separate from whether traffic goes through the Cloudflare proxy (DNS-only mode exists)."
   - source: http.header
     name: cf-ray
     confidence: high
     seen: live
-    note: "Sirf Cloudflare edge ye header lagata hai. Suffix (jaise -BOM) us data center ka airport code hai."
+    note: "Only the Cloudflare edge adds this header. The suffix (e.g. -BOM) is the airport code of the data center that answered."
   - source: http.header
     name: server
     regex: '^cloudflare$'
@@ -22,16 +22,16 @@ rules:
     name: cf-cache-status
     confidence: high
     seen: live
-    note: "Cache layer ne jawab diya ya forward kiya (HIT/MISS/DYNAMIC...)."
+    note: "Whether the cache served the response or forwarded it (HIT/MISS/DYNAMIC...)."
   - source: http.cookie
     name: '__cf_bm'
     role: waf
     confidence: medium
     seen: live
-    note: "Bot Management cookie: Cloudflare ke security features chal rahe hain. 'WAF rules active' ka saboot nahi."
+    note: "Bot Management cookie: Cloudflare security features are active. Not proof that WAF rules are enabled."
   - source: http.body
     regex: 'Attention Required! \| Cloudflare|Sorry, you have been blocked'
     role: waf
     confidence: high
     seen: docs
-    note: "Cloudflare ka block page. Abhi asli block page pe dekha nahi."
+    note: "Cloudflare block page. Not yet seen on a real block page."

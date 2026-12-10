@@ -8,7 +8,10 @@ from dataclasses import asdict
 
 from .detect.engine import SignatureError, detect
 from .pipeline import run_pipeline
-from .render import console, render_evidence, render_result, render_target
+from .path import build_path
+from .render import console, render_evidence, render_path, render_result, render_target, render_verdict
+from .report import to_markdown
+from .verdict import build_verdict
 from .target import TargetError, parse_target
 
 
@@ -17,6 +20,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument("url", help="e.g. https://example.com or example.com:8443/path")
     p.add_argument("--timeout", type=float, default=5.0, help="per-layer timeout in seconds (default 5)")
     p.add_argument("--report", metavar="FILE", help="save the full raw result as JSON")
+    p.add_argument("--md", metavar="FILE", help="save a readable markdown report")
     return p
 
 
@@ -48,12 +52,22 @@ def main(argv: list[str] | None = None) -> int:
         evidence = detect(results)
     except SignatureError as exc:  # kharab signature file se tool crash nahi hona chahiye
         console.print(f"[yellow]detection skipped: {exc}[/yellow]")
+    render_path(build_path(results, evidence))
     render_evidence(evidence, http_ran=any(r.layer == "http" for r in results))
+
+    verdict = build_verdict(results, evidence, target)
+    render_verdict(verdict)
+
+    if args.md:
+        with open(args.md, "w", encoding="utf-8") as f:
+            f.write(to_markdown(target, results, evidence, verdict))
+        console.print(f"markdown saved: {args.md}")
 
     if args.report:
         with open(args.report, "w", encoding="utf-8") as f:
             json.dump({"target": asdict(target), "results": [asdict(r) for r in results],
-                       "evidence": [asdict(e) for e in evidence]}, f, indent=2)
+                       "evidence": [asdict(e) for e in evidence],
+                       "verdict": asdict(verdict)}, f, indent=2)
         console.print(f"report saved: {args.report}")
 
     return 0 if all(r.ok for r in results) else 1

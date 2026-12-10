@@ -61,6 +61,10 @@ class DetectTests(unittest.TestCase):
         c = by_signal(ev, "cookie __cf_bm")[0]
         self.assertEqual((c.role, c.confidence), ("waf", "medium"))
 
+    def test_cookie_evidence_never_shows_cookie_value(self):
+        c = by_signal(detect(CLOUDFLARE), "cookie __cf_bm")[0]
+        self.assertEqual(c.raw, "(value hidden)")
+
     def test_header_names_are_case_insensitive(self):
         ev = detect([http(hop([("CF-RAY", "abc-BOM"), ("Server", "Cloudflare")]))])
         self.assertTrue(by_signal(ev, "cf-ray"))

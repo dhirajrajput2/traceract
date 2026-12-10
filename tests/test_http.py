@@ -103,6 +103,17 @@ class HttpTests(unittest.TestCase):
         self.assertIn("Secure", h["cookies"][0]["raw"])
         self.assertIn("hello", h["body_snippet"])
 
+    def test_cookie_values_are_not_kept_anywhere_in_the_hop(self):
+        # Set-Cookie ki value na cookies[] mein, na headers[] mein (report share hoti hai)
+        h = self.go("/").data["hops"][0]
+        flat = repr(h)
+        self.assertNotIn("a=1", flat)
+        self.assertNotIn("b=2", flat)
+        set_cookie_headers = [v for k, v in h["headers"] if k.lower() == "set-cookie"]
+        self.assertEqual(len(set_cookie_headers), 2)                 # dono headers abhi bhi list mein hain
+        self.assertTrue(all("hidden" in v for v in set_cookie_headers))
+        self.assertTrue(all("_orig" not in c for c in h["cookies"]))   # internal key bahar nahi jaati
+
     def test_redirect_chain_is_followed_manually(self):
         r = self.go("/r1")
         self.assertTrue(r.ok)
@@ -127,7 +138,8 @@ class HttpTests(unittest.TestCase):
     def test_502(self):
         r = self.go("/502")
         self.assertEqual(r.error_kind, "HTTP_502")
-        self.assertIn("proxy", r.error)
+        self.assertIn("502", r.error)
+        self.assertNotIn("proxy", r.error)      # layer sirf fact batati hai, interpretation verdict.py ka kaam hai
 
     def test_404_is_a_failure_with_status(self):
         self.assertEqual(self.go("/missing").error_kind, "HTTP_404")

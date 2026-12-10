@@ -147,10 +147,49 @@ def render_evidence(evidence, http_ran: bool = True) -> None:
         style = _CONF_STYLE.get(e.confidence, "")
         console.print(f" [{style}]{e.confidence:<6}[/{style}] {escape(e.component):<11} {escape(e.role):<13} "
                       f"{escape(e.layer):<5} {escape(e.signal)} = {escape(e.raw)}")
+        if e.confidence == "low" and e.note:
+            console.print(f"          [dim]guess only: {escape(e.note)}[/dim]")
     console.print()
     for s in summarize(evidence):
         style = _CONF_STYLE.get(s["confidence"], "")
         console.print(f"[bold]DETECTED[/bold]  {escape(s['component'])}  "
                       f"([{style}]{s['confidence']}[/{style}], {s['signals']} signal"
                       f"{'s' if s['signals'] != 1 else ''}; roles: {escape(', '.join(s['roles']))})")
+    console.print()
+
+
+def render_verdict(v) -> None:
+    """Sabse niche: layer-wise strip + ek line ka verdict + wajah + confidence + agla kadam."""
+    cells = []
+    for s in v.strip:
+        name = s["layer"].upper()
+        if s["state"] == "ok":
+            cells.append(f"[green]{name} ok[/green]")
+        elif s["state"] == "fail":
+            cells.append(f"[bold red]{name} FAIL[/bold red]")
+        elif s["state"] == "skipped":
+            cells.append(f"[dim]{name} skipped[/dim]")
+        else:
+            cells.append(f"[dim]{name} not run[/dim]")
+    console.print("[bold]VERDICT[/bold]   " + "   ".join(cells))
+    colour = "green" if v.ok else "red"
+    console.print(f"  [bold {colour}]{escape(v.headline)}[/bold {colour}]" +
+                  (f"   [{_CONF_STYLE.get(v.confidence, '')}]confidence: {v.confidence}[/{_CONF_STYLE.get(v.confidence, '')}]"
+                   if v.confidence else ""))
+    if v.why:
+        console.print(f"  {escape(v.why)}")
+    for b in v.based_on:
+        console.print(f"  [dim]based on:[/dim] {escape(b)}")
+    for i, c in enumerate(v.next_checks, 1):
+        console.print(f"  [cyan]next {i}:[/cyan] {escape(c)}")
+    for n in v.notes:
+        console.print(f"  [yellow]note:[/yellow] {escape(n)}")
+    console.print()
+
+
+def render_path(nodes) -> None:
+    from .path import LEGEND, format_path
+
+    console.print("[bold]PATH[/bold]      " + escape(format_path(nodes)))
+    console.print(f"          [dim]{escape(LEGEND)}[/dim]")
     console.print()

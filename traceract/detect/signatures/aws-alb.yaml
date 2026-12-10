@@ -6,10 +6,10 @@ rules:
     name: 'AWSALB|AWSALBCORS|AWSALBAPP-\d+'
     confidence: medium
     seen: docs
-    note: "ALB ka sticky-session cookie. Classic ELB ka cookie AWSELB hota hai (alag)."
+    note: "ALB sticky-session cookie. Classic ELB uses AWSELB instead."
   - source: http.header
     name: server
     regex: '^awselb/'
     confidence: high
     seen: docs
-    note: "Aksar ALB ke apne error responses pe dikhta hai, normal responses pe nahi."
+    note: "Usually only on the ALB's own error responses, not on normal responses."

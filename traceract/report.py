@@ -1,0 +1,102 @@
+"""Stage 8b: markdown report ("sab noted down"). Pure function: data in, text out."""
+from __future__ import annotations
+
+from datetime import datetime, timezone
+
+from .models import Evidence, LayerResult, Target
+from .path import LEGEND, build_path, format_path
+from .verdict import Verdict
+
+LIMITS = [
+    "Headers can be stripped or rewritten by a proxy, so *no match* never proves *no CDN/WAF*.",
+    "Firewalls are inferred from behaviour (timeouts), never observed directly: always low confidence.",
+    "This tool speaks HTTP/1.1 only and identifies itself as `traceract/0.1`; browsers differ (HTTP/2/3, cookies, "
+    "fingerprints) and may get different answers.",
+    "Each redirect hop opens a new connection; hop timings include connect (and TLS) again.",
+    "Browser-side effects (cache, HSTS preload, service workers, extensions) are outside what this tool can see.",
+]
+
+
+def _cell(text) -> str:
+    return str(text).replace("|", "\\|").replace("\n", " ")
+
+
+def _layer_detail(r: LayerResult) -> str:
+    d = r.data or {}
+    if not r.ok:
+        return r.error or ""
+    if r.layer == "dns":
+        parts = [f"{len(d.get('addresses', []))} address(es)"]
+        if d.get("cname_chain"):
+            parts.append("CNAME " + " -> ".join([d["cname_chain"][0]["name"]] + [c["target"] for c in d["cname_chain"]]))
+        return "; ".join(parts)
+    if r.layer == "tcp":
+        return f"connected to {d.get('connected_ip')} port {d.get('port')}"
+    if r.layer == "tls":
+        if d.get("skipped"):
+            return d.get("reason", "skipped")
+        c = d.get("cert") or {}
+        return f"{d.get('tls_version')}, issuer {c.get('issuer_cn')}, expires {str(c.get('not_after', ''))[:10]}"
+    if r.layer == "http":
+        return f"final {d.get('final_status')} after {d.get('redirect_count', 0)} redirect(s)"
+    return ""
+
+
+def to_markdown(target: Target, results: list[LayerResult], evidence: list[Evidence], verdict: Verdict,
+                generated: str | None = None) -> str:
+    when = generated or datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+    out = [f"# traceract report: {target.scheme}://{target.host}:{target.port}{target.path}", "",
+           f"Generated {when}.", "", "## Verdict", ""]
+    strip = "  ".join(f"{s['layer'].upper()} {s['state']}" + (f" ({s['code']})" if s["code"] else "")
+                      for s in verdict.strip)
+    out += [f"`{strip}`", "",
+            f"**{verdict.headline}**" + (f" (confidence: {verdict.confidence})" if verdict.confidence else ""), ""]
+    if verdict.why:
+        out += [verdict.why, ""]
+    if verdict.based_on:
+        out += ["Based on:"] + [f"- {b}" for b in verdict.based_on] + [""]
+    if verdict.next_checks:
+        out += ["Next checks:"] + [f"{i}. {c}" for i, c in enumerate(verdict.next_checks, 1)] + [""]
+    if verdict.notes:
+        out += ["Notes:"] + [f"- {n}" for n in verdict.notes] + [""]
+
+    out += ["## Path", "", f"`{format_path(build_path(results, evidence))}`", "", f"_{LEGEND}_", "",
+            "## Layers", "", "| layer | result | time (ms) | details |", "|---|---|---|---|"]
+    for r in results:
+        out.append(f"| {r.layer} | {'ok' if r.ok else 'FAIL'} | {r.duration_ms:.1f} | {_cell(_layer_detail(r))} |")
+    out.append("")
+
+    out += ["## Evidence", ""]
+    if evidence:
+        out += ["| confidence | component | role | layer | signal | value |", "|---|---|---|---|---|---|"]
+        out += [f"| {e.confidence} | {_cell(e.component)} | {e.role} | {e.layer} | {_cell(e.signal)} | {_cell(e.raw)} |"
+                for e in evidence]
+        low = [e for e in evidence if e.confidence == "low" and e.note]
+        if low:
+            out += [""] + [f"- Guess only ({_cell(e.component)}): {_cell(e.note)}" for e in low]
+    else:
+        out.append("No known CDN/WAF/proxy signature matched (this does not mean none exists).")
+    out.append("")
+
+    http = next((r for r in results if r.layer == "http"), None)
+    if http and http.data.get("hops"):
+        out += ["## HTTP hops", ""]
+        for i, h in enumerate(http.data["hops"], 1):
+            if "error" in h:
+                out.append(f"{i}. `{h['url']}`: FAILED {h['error']}: {h['message']}")
+                continue
+            out.append(f"{i}. **{h['status']} {h.get('reason', '')}** `{h['url']}` (connect {h.get('connect_ms', '?')} ms, "
+                       f"ttfb {h.get('ttfb_ms', '?')} ms, via {h.get('ip', '?')})")
+            for k, v in h.get("headers", []):
+                if k.lower() in ("server", "via", "location", "content-type", "cf-ray", "x-cache", "x-served-by",
+                                 "cf-cache-status", "x-amz-cf-pop", "alt-svc"):
+                    out.append(f"    - `{k}: {v[:120]}`")
+            if h.get("cookies"):
+                out.append("    - cookies: " + ", ".join(
+                    f"`{c['name']}`" + (f" ({','.join(c['flags'])})" if c["flags"] else "") for c in h["cookies"]))
+        out.append("")
+
+    out += ["## Limits", ""] + [f"- {x}" for x in LIMITS] + ["",
+            "_Cookie values are never stored. Redirect URLs are kept as-is and may contain tokens in their query "
+            "strings: review before sharing this file._", ""]
+    return "\n".join(out)

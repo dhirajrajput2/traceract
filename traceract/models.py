@@ -55,3 +55,4 @@ class Evidence:
     signal: str         # "header cf-ray", "NS *.ns.cloudflare.com" ...
     confidence: str     # high | medium | low
     raw: str = ""       # jo actual value mili
+    note: str = ""      # signature ka note: is signal ki limit (jaise "DROP ya host down, prove nahi hota")

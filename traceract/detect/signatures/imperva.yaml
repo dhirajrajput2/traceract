@@ -24,4 +24,4 @@ rules:
     regex: 'Incapsula incident ID|_Incapsula_Resource'
     confidence: high
     seen: docs
-    note: "Imperva ka block/challenge page."
+    note: "Imperva block/challenge page."

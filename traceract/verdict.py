@@ -1,0 +1,460 @@
+"""Stage 7: verdict engine. LayerResults + Evidence -> "kaha tuta, kyu tuta, kitne bharose se".
+
+Rules (ye isi tool ki imaandari ka hissa hain):
+  * `confidence` is baat ka hai ki CAUSE (wajah) kitni pakki hai, sirf symptom nahi. Symptom hamesha fact hai
+    ("TCP timeout aaya"), par wajah ("firewall DROP") aksar andaaza hota hai. Wo low rehta hai.
+  * Evidence (CDN/WAF) wajah ko mazboot karta hai, par kabhi confidence ko khud se upar nahi chadhata:
+    403 + sirf "Cloudflare maujood hai" = low. 403 + "Cloudflare ka block page mila" = high.
+  * Har verdict ke saath `based_on` (kaunsa evidence) aur `next_checks` (agla kadam) aate hain.
+  * Jo error code pehchana nahi, uska generic verdict low confidence pe aata hai. Crash nahi hota.
+"""
+from __future__ import annotations
+
+import ipaddress
+from dataclasses import dataclass, field
+
+from .models import Evidence, LayerResult, Target
+
+ORDER = ["dns", "tcp", "tls", "http"]
+_EDGE_ROLES = {"cdn", "waf", "load-balancer"}
+_RANK = {"high": 3, "medium": 2, "low": 1}
+
+
+@dataclass
+class Verdict:
+    ok: bool
+    strip: list[dict]                   # [{"layer": "dns", "state": "ok|fail|skipped|not run", "code": None}]
+    failed_layer: str | None = None
+    code: str | None = None
+    headline: str = ""
+    why: str = ""
+    confidence: str | None = None       # None jab sab pass ho
+    based_on: list[str] = field(default_factory=list)
+    next_checks: list[str] = field(default_factory=list)
+    notes: list[str] = field(default_factory=list)
+
+
+@dataclass
+class _Finding:
+    headline: str
+    why: str
+    confidence: str
+    based_on: list[str] = field(default_factory=list)
+    checks: list[str] = field(default_factory=list)
+
+
+# ---------------------------------------------------------------- helpers
+
+def _cite(e: Evidence) -> str:
+    return f"{e.component}: {e.signal} = {e.raw}"
+
+
+def _edges(evidence: list[Evidence]) -> list[str]:
+    """CDN/WAF/LB components jo kam se kam medium confidence se mile (sabse mazboot pehle)."""
+    best: dict[str, int] = {}
+    for e in evidence:
+        if e.role in _EDGE_ROLES and e.confidence in ("high", "medium"):
+            best[e.component] = max(best.get(e.component, 0), _RANK[e.confidence])
+    return [c for c, _ in sorted(best.items(), key=lambda kv: (-kv[1], kv[0]))]
+
+
+def _edge_cites(evidence: list[Evidence], names: list[str]) -> list[str]:
+    return [_cite(e) for e in evidence if e.component in names and e.role in _EDGE_ROLES][:3]
+
+
+def _last_hop(r: LayerResult) -> dict | None:
+    hops = [h for h in (r.data or {}).get("hops", []) if "status" in h]
+    return hops[-1] if hops else None
+
+
+# ---------------------------------------------------------------- DNS
+
+def _dns(r: LayerResult, ev: list[Evidence], host: str) -> _Finding:
+    resolver = ", ".join((r.data or {}).get("resolver", [])) or "the system resolver"
+    k = r.error_kind
+    if k == "NXDOMAIN":
+        return _Finding(
+            "Domain does not exist (NXDOMAIN)",
+            f"Resolver {resolver} says '{host}' has no DNS records at all: the name is mistyped, the domain "
+            "expired or was never registered, or the record was deleted.",
+            "high", [],
+            ["Check the spelling and that the domain is registered",
+             f"Rule out a resolver-specific block: Resolve-DnsName {host} -Server 8.8.8.8",
+             "If it is yours: check the registrar status and the DNS zone"])
+    if k == "SERVFAIL":
+        return _Finding(
+            "Resolver could not get a valid answer (SERVFAIL)",
+            "The resolver tried and failed. Usual causes: the authoritative nameservers are broken or "
+            "unreachable, or DNSSEC validation failed (bad signature, or a DS record at the registrar that no "
+            "longer matches). Resolvers that skip DNSSEC may still resolve the name.",
+            "medium", [],
+            [f"Compare resolvers: Resolve-DnsName {host} -Server 8.8.8.8  and  -Server 1.1.1.1",
+             "Walk the delegation: dig +trace (WSL) or https://dnsviz.net for DNSSEC problems"])
+    if k == "TIMEOUT":
+        return _Finding(
+            "DNS resolver did not answer in time",
+            f"Neither lookup got a reply from {resolver}: resolver down or overloaded, a firewall blocking "
+            "port 53, or no working internet connection.",
+            "medium", [],
+            ["Check your internet connection", "Try another resolver: Resolve-DnsName <host> -Server 1.1.1.1",
+             "Retry with a larger --timeout"])
+    if k == "NODATA":
+        return _Finding(
+            "Name exists but has no address records",
+            f"'{host}' exists in DNS but has no A or AAAA record: it may only carry MX/TXT records, or it is a "
+            "CNAME whose target has no addresses.",
+            "high", [], ["Look at all its records: Resolve-DnsName <host> -Type ANY / CNAME / MX"])
+    if k == "NO_RESOLVER":
+        return _Finding("No DNS resolver configured", "This machine has no DNS server configured.", "high", [],
+                        ["Check the DNS settings of your network adapter"])
+    return _Finding(f"DNS lookup failed ({k})", r.error or "", "low", [], ["Retry, or compare with another resolver"])
+
+
+# ---------------------------------------------------------------- TCP
+
+def _tcp(r: LayerResult, ev: list[Evidence], host: str) -> _Finding:
+    d = r.data or {}
+    port = d.get("port", "?")
+    attempts = d.get("attempts", [])
+    ips = [a["ip"] for a in attempts]
+    k = r.error_kind
+    fw = [_cite(e) for e in ev if e.component == "firewall"]
+    if k == "REFUSED":
+        return _Finding(
+            f"Port {port} refused the connection (RST)",
+            f"Every IP answered with a reset: the host is reachable but nothing listens on port {port}, or a "
+            "firewall is actively rejecting. Those two look identical from outside.",
+            "high", fw,
+            ["Is the service running and bound to this port (not only to 127.0.0.1)?",
+             "Right port? https defaults to 443 and http to 80", "Look for firewall REJECT rules"])
+    if k == "TIMEOUT":
+        private = bool(ips) and all(ipaddress.ip_address(i).is_private for i in ips)
+        extra = (" These are private addresses (RFC 1918): unreachable unless you are on that network or VPN."
+                 if private else "")
+        return _Finding(
+            f"No reply from port {port} (timeout)",
+            "SYN packets got no answer within the timeout. Most often a firewall, security group or ACL silently "
+            "dropping them; equally possible: host down, wrong IP, or a routing blackhole. A timeout cannot tell "
+            "these apart, so the firewall explanation is a guess." + extra,
+            "low", fw,
+            ["Try from another network (phone hotspot) to see if it is specific to your path",
+             "Cloud host? Check the security group / NSG / VPC firewall for this port",
+             "Slow path? Retry with --timeout 20", "tracert <ip> shows where packets stop"])
+    if k == "UNREACHABLE":
+        v6 = " An IPv6 address without working IPv6 connectivity gives exactly this." if any(":" in i for i in ips) else ""
+        return _Finding(
+            "Network says the destination is unreachable",
+            "An ICMP unreachable or routing error came back: no route to the IP (wrong network, VPN down) or a "
+            "REJECT rule that answers with ICMP." + v6,
+            "medium", fw, ["Check VPN / routing", "tracert <ip>", "Try the IPv4 address only if IPv6 is the failing one"])
+    if k == "MIXED":
+        per = ", ".join(f"{a['ip']}={a.get('kind') or 'ok'}" for a in attempts)
+        return _Finding("Different failures on different IPs", f"Per IP: {per}. Check each address separately.",
+                        "medium", fw, ["Test each IP on its own (curl --resolve or http://<ip>:port)"])
+    if k == "NO_ADDRESS":
+        return _Finding("Nothing to connect to", "DNS returned no usable address.", "high", [], [])
+    return _Finding(f"TCP connect failed ({k})", r.error or "", "low", fw, ["Retry with a larger --timeout"])
+
+
+# ---------------------------------------------------------------- TLS
+
+def _tls(r: LayerResult, ev: list[Evidence], host: str) -> _Finding:
+    d = r.data or {}
+    cert = d.get("cert") or {}
+    k = r.error_kind
+    ip = d.get("ip", "this IP")
+    several = [f"This ran against {ip} only. If the site has several IPs, check each one's certificate"]
+    if k == "CERT_EXPIRED":
+        days = abs(cert.get("days_left", 0))
+        return _Finding(
+            f"Certificate expired {days} days ago",
+            f"The server presented a certificate for {cert.get('subject_cn')} that expired on "
+            f"{str(cert.get('not_after', ''))[:10]}. The handshake itself worked ({d.get('tls_version')}); the "
+            "client rejects the certificate. Almost always a missed renewal: broken auto-renew job, a stale cert "
+            "deployed, or one old server among several.",
+            "high", [], ["Renew and redeploy, then reload the web server / load balancer",
+                         "Check the renewal job logs (certbot, ACM, cron)"] + several)
+    if k == "CERT_NOT_YET_VALID":
+        return _Finding(
+            "Certificate is not valid yet",
+            f"It becomes valid on {str(cert.get('not_before', ''))[:10]}. Either the certificate was issued with a "
+            "future start date, or the clock on this machine (or the server) is wrong.",
+            "medium", [], ["Check this machine's date and time", "Check the server's clock (NTP)"])
+    if k == "HOSTNAME_MISMATCH":
+        names = ", ".join((cert.get("san_dns") or []) + (cert.get("san_ip") or [])[:3]) or "(no SAN)"
+        return _Finding(
+            "Certificate is not valid for this hostname",
+            f"The certificate covers: {names}. It does not cover '{host}'. Typical causes: wrong certificate on "
+            "that server or vhost, DNS pointing at the wrong server, a missing default vhost / SNI, or a wildcard "
+            "that is one level too shallow (*.a.com does not cover x.y.a.com).",
+            "high", [], ["Compare the SAN list with the hostname you typed",
+                         "Is DNS pointing at the right server?", "Check the vhost / SNI configuration"] + several)
+    if k == "SELF_SIGNED":
+        return _Finding(
+            "Certificate is self-signed",
+            "The certificate signed itself: no trusted authority vouches for it. Normal for dev servers and "
+            "devices, wrong on a public site.",
+            "high", [], ["Install a certificate from a public CA (Let's Encrypt is free)",
+                         "Dev server? Trust it explicitly instead of disabling checks"])
+    if k == "SELF_SIGNED_IN_CHAIN":
+        return _Finding(
+            "Certificate chain ends at an untrusted root",
+            f"The issuer is '{cert.get('issuer_cn')}', whose root is not in this machine's trust store: a private "
+            "or corporate CA, or a TLS-intercepting proxy on this network.",
+            "high", [], ["Corporate network? Your IT may need you to install their root CA",
+                         "Compare with a phone hotspot: if it passes there, something on your network intercepts TLS"])
+    if k == "UNTRUSTED_ISSUER":
+        return _Finding(
+            "Issuer not trusted, or the intermediate certificate is missing",
+            f"The chain to a trusted root could not be built (issuer: {cert.get('issuer_cn')}). Two causes look "
+            "identical here: an issuer this machine does not trust, or a server that forgot to send its "
+            "intermediate certificate. Browsers often hide the second one (they fetch intermediates); curl and "
+            "Python do not.",
+            "medium", [], ["openssl s_client -connect <host>:443 -showcerts  shows the chain the server really sends",
+                           "Or run https://www.ssllabs.com/ssltest/"])
+    if k == "CERT_REVOKED":
+        return _Finding("Certificate was revoked", "The issuing CA revoked this certificate.", "high", [],
+                        ["Replace the certificate"])
+    if k == "HANDSHAKE_FAILED":
+        return _Finding(
+            "TLS handshake failed",
+            f"The port is open but the handshake did not complete ({r.error}). Common causes: this port does not "
+            "speak TLS (plain HTTP on 443?), a TLS version or cipher mismatch, or a middlebox interfering.",
+            "medium", [], ["Does http:// work on this port?", "Check the server's TLS versions and ciphers"])
+    if k == "RESET":
+        return _Finding(
+            "Connection reset during the TLS handshake",
+            "Something killed the connection right after the ClientHello: a firewall or DPI box filtering by "
+            "SNI or TLS version, or a crashing / overloaded server. The cause cannot be told from here.",
+            "low", [], ["Try another network", "Try a different hostname on the same IP"])
+    if k == "TIMEOUT":
+        return _Finding(
+            "TLS handshake stalled",
+            "TCP connected but the server never finished the handshake in time: overloaded or hung server, a "
+            "firewall holding connections, or just a very slow path.",
+            "low", [], ["Retry with --timeout 20 (slow paths show up as this)", "Compare with another network"])
+    if k == "VERIFY_INCONCLUSIVE":
+        return _Finding(
+            "Certificate fetched, but the verification step could not finish",
+            "The certificate details above are real, but the second (verifying) connection failed twice for "
+            "network reasons. This is NOT a certificate verdict.",
+            "low", [], ["Retry, ideally with --timeout 20"])
+    if k == "NO_CONNECTION":
+        return _Finding("No connection to run TLS on", "TCP did not connect.", "high", [], [])
+    return _Finding(f"TLS failed ({k})", r.error or "", "low", [], ["Retry with a larger --timeout"])
+
+
+# ---------------------------------------------------------------- HTTP
+
+def _http_status(status: int, reason: str, ev: list[Evidence]) -> _Finding:
+    block = [e for e in ev if e.role == "waf" and e.signal.startswith("body matches")]
+    edges = _edges(ev)
+    via = f" via {', '.join(edges)}" if edges else ""
+    ua = ("This tool sends the User-Agent 'traceract/0.1' and has no browser fingerprint: some WAFs block "
+          "that while letting a browser through.")
+    if status >= 400 and block:
+        e = block[0]
+        return _Finding(
+            f"Blocked by {e.component} (block page recognised)",
+            f"HTTP {status}, and the response body matches {e.component}'s block page: the security layer refused "
+            f"the request instead of the origin. {ua}",
+            "high", [_cite(x) for x in block[:2]],
+            ["Open the URL in a browser: if it loads there, your tool's UA/IP is what was flagged",
+             "The block page usually shows a ray/reference ID: give it to the site owner"])
+    if status == 403:
+        if edges:
+            return _Finding(
+                f"403 Forbidden, returned{via}",
+                f"A CDN/WAF ({', '.join(edges)}) is in the path but no block page was recognised. The 403 may come "
+                "from that edge (WAF rule, bot protection, geo/IP rule) or from the origin (ACL, auth). Headers "
+                f"alone cannot separate the two. {ua}",
+                "low", _edge_cites(ev, edges),
+                ["Compare with a browser", "Read the response body in --report (hops[].body_snippet)"])
+        return _Finding(
+            "403 Forbidden",
+            "The server refused access: permissions, an IP/geo rule, missing authentication, or an unidentified "
+            "WAF. No CDN/WAF signature matched, which does not prove there is none. " + ua,
+            "low", [], ["Compare with a browser", "Read the body in --report"])
+    if status == 401:
+        return _Finding("Authentication required (401)", "The server wants credentials this tool does not send.",
+                        "high", [], ["Expected for protected pages: test a public URL instead"])
+    if status == 404:
+        return _Finding("Not found (404)",
+                        "The server that answered has nothing at this path. This tool cannot tell whether it is "
+                        "the origin or an edge default page.", "high", [], ["Check the path (case, trailing slash)"])
+    if status == 429:
+        return _Finding(f"Rate limited (429){via}",
+                        "Too many requests from this IP. Enforced by the origin or by an edge/WAF.",
+                        "high", _edge_cites(ev, edges), ["Wait, then retry once"])
+    if status == 502:
+        if not edges:
+            return _Finding(
+                "Bad gateway (502), but no proxy was identified",
+                "By definition a gateway or proxy sends 502 when its upstream failed. Here no proxy/CDN signature "
+                "matched, and some servers emit 502 themselves (an application error, or a test endpoint such as "
+                "httpbin's /status/502 that does it on purpose). So whether a hidden proxy exists, or this is the "
+                "origin speaking, is unconfirmed.",
+                "low", [], ["Compare with a browser", "If you run the server: check the app and any proxy in front"])
+        return _Finding(
+            f"Bad gateway (502) at {', '.join(edges)}: the origin gave it a bad reply",
+            f"{', '.join(edges)} answered, but its upstream returned an invalid reply or closed the connection. "
+            "The edge is alive; the problem is behind it: origin crashed, wrong origin port/protocol, or a TLS "
+            "mismatch between edge and origin.",
+            "medium", _edge_cites(ev, edges), ["Check the origin service and its logs",
+                                               "Check the edge-to-origin protocol and port"])
+    if status == 503:
+        return _Finding(
+            f"Service unavailable (503){via}",
+            "Origin overloaded, down for maintenance, or no healthy backend behind a load balancer / edge.",
+            "medium", _edge_cites(ev, edges), ["Check backend health checks", "Retry later"])
+    if status == 504:
+        who = ", ".join(edges) if edges else "a gateway"
+        return _Finding(
+            f"Gateway timeout (504) at {who}",
+            "A proxy/edge reached for the origin but got no answer in time: slow or hung origin, or the edge "
+            "cannot reach it (firewall between them)." + ("" if edges else " No proxy was identified, so this "
+                                                          "is the status code's meaning, not a confirmed path."),
+            "medium" if edges else "low", _edge_cites(ev, edges),
+            ["Check the origin's response time and logs", "Can the edge's IP ranges reach the origin?"])
+    if status == 500:
+        return _Finding("Server error (500)",
+                        "An application error on the server that answered (origin app, or a proxy generating it).",
+                        "medium", _edge_cites(ev, edges), ["Check the application logs"])
+    if status >= 500:
+        return _Finding(f"Server error ({status} {reason})", "The server side failed to handle the request.",
+                        "medium", _edge_cites(ev, edges), ["Check the origin logs"])
+    return _Finding(f"Request rejected ({status} {reason})",
+                    "A 4xx means the server understood but refused this request. 400/406 are sometimes produced by "
+                    "WAFs for unusual requests.", "medium", _edge_cites(ev, edges), ["Compare with a browser"])
+
+
+def _http(r: LayerResult, ev: list[Evidence], host: str) -> _Finding:
+    k = r.error_kind or ""
+    edges = _edges(ev)
+    edge_txt = (f" A CDN/WAF ({', '.join(edges)}) was identified earlier, so the stall may sit between that edge "
+                "and the origin." if edges else "")
+    if k.startswith("HTTP_") and k[5:].isdigit():
+        hop = _last_hop(r)
+        return _http_status(int(k[5:]), (hop or {}).get("reason", ""), ev)
+    if k == "TIMEOUT":
+        return _Finding(
+            "Connected, but no HTTP response (timeout)",
+            "The server accepted the connection and TLS worked, but sent no response headers in time: slow or hung "
+            "origin, an overloaded server, or an edge/WAF holding the request." + edge_txt,
+            "low", _edge_cites(ev, edges), ["Retry with --timeout 20", "Compare with curl.exe -v"])
+    if k == "RESET":
+        return _Finding(
+            "Connection reset while sending the HTTP request",
+            "The handshake succeeded, then the connection was killed: a WAF or proxy rule, a server crash, or "
+            "request header/size limits." + edge_txt,
+            "low", _edge_cites(ev, edges), ["Compare with a browser", "Check server/proxy logs"])
+    if k == "EMPTY_RESPONSE":
+        return _Finding(
+            "Server closed the connection without answering",
+            "Request sent, connection closed, no reply: server crash, an upstream that hung up, or a WAF "
+            "dropping the request silently." + edge_txt,
+            "low", _edge_cites(ev, edges), ["Check server logs", "Compare with a browser"])
+    if k == "BAD_RESPONSE":
+        return _Finding(
+            "Server sent something that is not valid HTTP",
+            "Possibly a different protocol on this port. Note this tool speaks HTTP/1.1 only (no HTTP/2 or 3).",
+            "medium", [], ["curl.exe -v shows the raw reply"])
+    if k == "REDIRECT_LOOP":
+        hops = [h["url"] for h in (r.data or {}).get("hops", []) if "url" in h]
+        return _Finding(
+            "Redirect loop",
+            "The redirects lead back to a URL already visited: " + " -> ".join(hops[-4:]) +
+            ". Typical cause: an http/https or www/non-www rule fighting a proxy that hides the original scheme.",
+            "high", [], ["Check the redirect rules at the origin and at the edge (SSL mode / forwarded proto)"])
+    if k == "TOO_MANY_REDIRECTS":
+        return _Finding("Too many redirects", "More than 10 hops without reaching a final page.",
+                        "high", [], ["Look at the hop list above for the pattern"])
+    if k == "DNS_FAIL":
+        return _Finding("A redirect points to a name that does not resolve", r.error or "", "high", [],
+                        ["Fix the redirect target"])
+    if k in ("REFUSED", "UNREACHABLE", "HANDSHAKE_FAILED") or k.startswith(("CERT_", "SELF_SIGNED", "HOSTNAME_", "UNTRUSTED")):
+        return _Finding(f"Failed while following a redirect ({k})",
+                        (r.error or "") + " The first hop worked; the redirect target did not.",
+                        "medium", [], ["Look at the last hop's URL in the output above"])
+    return _Finding(f"HTTP request failed ({k})", r.error or "", "low", [], ["Compare with curl.exe -v"])
+
+
+_HANDLERS = {"dns": _dns, "tcp": _tcp, "tls": _tls, "http": _http}
+
+
+# ---------------------------------------------------------------- entry point
+
+def _strip(results: list[LayerResult]) -> list[dict]:
+    by = {r.layer: r for r in results}
+    strip = []
+    for layer in ORDER:
+        r = by.get(layer)
+        if r is None:
+            state, code = "not run", None
+        elif not r.ok:
+            state, code = "fail", r.error_kind
+        elif (r.data or {}).get("skipped"):
+            state, code = "skipped", None
+        else:
+            state, code = "ok", None
+        strip.append({"layer": layer, "state": state, "code": code})
+    return strip
+
+
+def _notes(results: list[LayerResult]) -> list[str]:
+    notes = []
+    for r in results:
+        d = r.data or {}
+        for w in d.get("warnings", []):
+            notes.append(f"{r.layer}: {w}")
+        if r.layer == "tls" and r.ok and not d.get("skipped"):
+            days = (d.get("cert") or {}).get("days_left")
+            if days is not None and 0 <= days <= 14:
+                notes.append(f"tls: certificate expires in {days} days "
+                             f"({str(d['cert'].get('not_after', ''))[:10]}): renew soon")
+    return notes
+
+
+def _ran_summary(strip: list[dict], redirects: int) -> str:
+    """Sirf wahi layers 'ok' likhta hai jo sach mein chali. Skipped aur not-run alag likhta hai."""
+    said = {"dns": "DNS resolved", "tcp": "TCP connected", "tls": "TLS verified", "http": "HTTP answered"}
+    parts = []
+    for s in strip:
+        if s["state"] == "ok":
+            parts.append(said[s["layer"]] + (f" ({redirects} redirect{'s' if redirects != 1 else ''})"
+                                             if s["layer"] == "http" else ""))
+        elif s["state"] == "skipped":
+            parts.append(f"{s['layer'].upper()} skipped (plain http, no TLS)")
+        else:
+            parts.append(f"{s['layer'].upper()} not run")
+    return ", ".join(parts)
+
+
+def build_verdict(results: list[LayerResult], evidence: list[Evidence] | None = None,
+                  target: Target | None = None) -> Verdict:
+    evidence = evidence or []
+    host = target.host if target else "the host"
+    strip = _strip(results)
+    notes = _notes(results)
+
+    failed = next((r for r in results if not r.ok), None)
+    if failed is None:
+        http = next((r for r in results if r.layer == "http"), None)
+        hop = _last_hop(http) if http else None
+        if hop:
+            n = len([h for h in http.data.get("hops", []) if h.get("status") in (301, 302, 303, 307, 308)])
+            head = f"All layers OK: final response {hop['status']} {hop.get('reason', '')}".rstrip()
+            why = _ran_summary(strip, n) + ". "
+        else:
+            head = "All layers that ran succeeded"
+            why = _ran_summary(strip, 0) + ". "
+        names = sorted({e.component for e in evidence if e.role in _EDGE_ROLES})
+        if names:
+            why += "Components seen on the path: " + ", ".join(names) + "."
+        return Verdict(ok=True, strip=strip, headline=head, why=why.strip(), notes=notes)
+
+    finding = _HANDLERS.get(failed.layer, _http)(failed, evidence, host)
+    return Verdict(
+        ok=False, strip=strip, failed_layer=failed.layer, code=failed.error_kind,
+        headline=finding.headline, why=finding.why, confidence=finding.confidence,
+        based_on=finding.based_on, next_checks=finding.checks, notes=notes)

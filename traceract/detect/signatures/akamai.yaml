@@ -1,17 +1,18 @@
-# Akamai. SAARE rules seen: docs -- is tool ne abhi koi asli Akamai site nahi dekhi.
+# Akamai. live = www.microsoft.com pe dekha (2026-12-09): CNAME edgekey.net -> akamaiedge.net aur cookie ak_bmsc.
+# Baaki docs. Dhyan: microsoft.com ne 'server: AkamaiGHost' NAHI bheja, toh woh header har Akamai site pe nahi milta.
 component: akamai
 role: cdn
 rules:
   - source: dns.cname
     regex: '(edgekey|edgesuite|akamaiedge)\.net$|\.akamai\.net$|\.akamaized\.net$'
     confidence: high
-    seen: docs
+    seen: live
   - source: http.header
     name: server
     regex: '^AkamaiGHost$'
     confidence: high
     seen: docs
-    note: "Har Akamai site ye header nahi bhejti (kuch hide karti hain)."
+    note: "Not every Akamai site sends this header (www.microsoft.com did not)."
   - source: http.header
     name: 'x-akamai-.*'
     confidence: high
@@ -26,14 +27,20 @@ rules:
     confidence: high
     seen: docs
   - source: http.cookie
-    name: 'ak_bmsc|bm_sz|bm_sv|_abck'
+    name: 'ak_bmsc'
+    role: waf
+    confidence: medium
+    seen: live
+    note: "Akamai Bot Manager cookie: a security feature is active. Not proof of WAF rules."
+  - source: http.cookie
+    name: 'bm_sz|bm_sv|_abck'
     role: waf
     confidence: medium
     seen: docs
-    note: "Akamai Bot Manager cookies: security feature chal raha hai, WAF rules ka saboot nahi."
+    note: "More Akamai Bot Manager cookies (not seen yet)."
   - source: http.body
     regex: 'Reference #\d+\.[0-9a-f]+\.\d+\.[0-9a-f]+'
     role: waf
     confidence: medium
     seen: docs
-    note: "Akamai ke error/access-denied page ka reference number. Har Akamai error WAF block nahi hota."
+    note: "Reference number on Akamai error/access-denied pages. Not every Akamai error is a WAF block."

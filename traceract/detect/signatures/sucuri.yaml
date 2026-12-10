@@ -15,4 +15,4 @@ rules:
     regex: 'Sucuri WebSite Firewall|Access Denied - Sucuri'
     confidence: high
     seen: docs
-    note: "Sucuri ka block page."
+    note: "Sucuri block page."

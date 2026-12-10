@@ -6,9 +6,9 @@ rules:
     regex: '^TIMEOUT$'
     confidence: low
     seen: docs
-    note: "Koi jawab nahi aaya: packet DROP hua ho sakta hai. Host down ya packet loss bhi ho sakta hai. Prove nahi hota."
+    note: "No reply: packets may be dropped. The host may be down or the path lossy. This cannot be proven from outside."
   - source: tcp.failure
     regex: '^UNREACHABLE$'
     confidence: low
     seen: docs
-    note: "ICMP unreachable ya route nahi: REJECT rule ya routing problem."
+    note: "ICMP unreachable or no route: a REJECT rule or a routing problem."

@@ -156,6 +156,8 @@ def detect(results: list[LayerResult], signatures: list[dict] | None = None) -> 
             if hops:
                 signal += f" (hop {hops[0]})" if len(hops) == 1 else f" (hops {','.join(map(str, hops))})"
             raw = (matched if rule["source"] == "http.body" else value)[:100]
+            if rule["source"] == "http.cookie":
+                raw = "(value hidden)"
             more = len({h[3] for h in hits}) - 1 if layer == "dns" else 0
             if more > 0:
                 raw += f"  (+{more} more)"
@@ -163,7 +165,8 @@ def detect(results: list[LayerResult], signatures: list[dict] | None = None) -> 
                 n = len({h[2] for h in hits})
                 raw = f"{value} on {n} IP{'s' if n != 1 else ''}"
             found.append(Evidence(component=sig["component"], role=rule.get("role", sig["role"]),
-                                  layer=layer, signal=signal, confidence=rule["confidence"], raw=raw))
+                                  layer=layer, signal=signal, confidence=rule["confidence"], raw=raw,
+                                  note=rule.get("note", "")))
     found.sort(key=lambda e: (-CONFIDENCE_RANK[e.confidence], e.component, e.layer, e.signal))
     return found
 

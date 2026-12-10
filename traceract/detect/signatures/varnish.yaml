@@ -1,4 +1,5 @@
-# Varnish cache. Fastly bhi Varnish pe bana hai, aur kai origin servers bhi Varnish chalate hain:
+# Varnish cache. live = python.org pe 'via: 1.1 varnish' (3 baar) dekha; x-varnish abhi nahi.
+#  Fastly bhi Varnish pe bana hai, aur kai origin servers bhi Varnish chalate hain:
 # isliye ye akela Fastly ka saboot nahi, alag component hai.
 component: varnish
 role: reverse-proxy
@@ -7,7 +8,7 @@ rules:
     name: via
     regex: 'varnish'
     confidence: medium
-    seen: docs
+    seen: live
   - source: http.header
     name: x-varnish
     confidence: medium

@@ -10,7 +10,7 @@ rules:
     name: x-amz-cf-pop
     confidence: high
     seen: live
-    note: "Edge location ka code (jaise BOM52-P1)."
+    note: "Edge location code (e.g. BOM52-P1)."
   - source: http.header
     name: via
     regex: 'CloudFront'
@@ -26,7 +26,7 @@ rules:
     regex: '^CloudFront$'
     confidence: high
     seen: docs
-    note: "aws.amazon.com ne normal response mein 'server: Server' bheja (generic), CloudFront nahi. Ye rule shayad sirf CloudFront ke apne error pages pe lagta hai, abhi dekha nahi."
+    note: "aws.amazon.com sent the generic 'server: Server' on a normal response, not CloudFront. This rule probably only fires on CloudFront's own error pages; not seen yet."
   - source: dns.cname
     regex: '\.cloudfront\.net$'
     confidence: high

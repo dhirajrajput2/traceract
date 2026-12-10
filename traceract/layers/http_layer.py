@@ -30,20 +30,6 @@ USER_AGENT = "traceract/0.1 (diagnostic tool)"
 REDIRECT_CODES = {301, 302, 303, 307, 308}
 SNIPPET_BYTES = 2048
 
-# Sirf hints hain, saboot nahi. Asli verdict Stage 7 mein headers/body se aayega.
-_STATUS_HINTS = {
-    400: "bad request",
-    401: "authentication required",
-    403: "forbidden: origin ACL, auth, or a WAF/CDN block (check headers and body)",
-    404: "not found on the server that answered (could be CDN or origin)",
-    429: "rate limited",
-    500: "origin application error",
-    502: "bad gateway: a proxy/CDN reached the origin but got an invalid reply",
-    503: "service unavailable: origin overloaded/down, or maintenance",
-    504: "gateway timeout: a proxy/CDN reached nothing from the origin in time",
-}
-
-
 def _ms(start: float) -> float:
     return round((time.perf_counter() - start) * 1000, 2)
 
@@ -62,7 +48,7 @@ def parse_set_cookie(raw: str) -> dict:
             samesite = val.strip()
         elif key in ("secure", "httponly"):
             flags.append(key)
-    return {"name": name, "flags": flags, "samesite": samesite, "raw": safe_raw}
+    return {"name": name, "flags": flags, "samesite": samesite, "raw": safe_raw, "_orig": raw}
 
 
 def _snippet(body: bytes, content_type: str | None) -> str | None:
@@ -98,7 +84,11 @@ def _fetch(url: str, pinned_ip: str | None, timeout: float, ctx: ssl.SSLContext 
                                            "Accept-Encoding": "identity", "Connection": "close"})
         resp = conn.getresponse()
         ttfb_ms = _ms(t1)
-        headers = [[k, v] for k, v in resp.getheaders()]   # list: duplicate headers (Set-Cookie) bachte hain
+        raw_headers = resp.getheaders()
+        cookies = [parse_set_cookie(v) for k, v in raw_headers if k.lower() == "set-cookie"]
+        # Set-Cookie ki VALUE headers list mein bhi nahi rakhte (session token leak ho sakta hai, report share hoti hai)
+        safe_by_raw = {c["_orig"]: c["raw"] for c in cookies}
+        headers = [[k, safe_by_raw.get(v, v) if k.lower() == "set-cookie" else v] for k, v in raw_headers]
         try:
             body = resp.read(SNIPPET_BYTES)
         except Exception:
@@ -109,7 +99,7 @@ def _fetch(url: str, pinned_ip: str | None, timeout: float, ctx: ssl.SSLContext 
             "http_version": "HTTP/1.0" if resp.version == 10 else "HTTP/1.1",
             "connect_ms": connect_ms, "ttfb_ms": ttfb_ms, "total_ms": _ms(t0),
             "headers": headers,
-            "cookies": [parse_set_cookie(v) for k, v in headers if k.lower() == "set-cookie"],
+            "cookies": [{k: v for k, v in c.items() if k != "_orig"} for c in cookies],
             "body_snippet": _snippet(body, ctype),
             "location": resp.getheader("Location"),
         }
@@ -190,6 +180,5 @@ def run(target: Target, timeout: float = 5.0, prior: list[LayerResult] | None = 
 
     final = hops[-1]
     if final["status"] >= 400:
-        hint = _STATUS_HINTS.get(final["status"], "error status")
-        return finish(False, f"HTTP_{final['status']}", f"{final['status']} {final['reason']}: {hint}")
+        return finish(False, f"HTTP_{final['status']}", f"{final['status']} {final['reason']}".strip())
     return finish(True, None, None)

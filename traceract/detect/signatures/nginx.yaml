@@ -8,4 +8,4 @@ rules:
     regex: '^nginx'
     confidence: medium
     seen: live
-    note: "Cloudflare/CDN ke peeche bhi dikh sakta hai (origin ka header), aur origin ke aage proxy ho toh proxy ka. Edge ya origin: unclear."
+    note: "Can appear behind a CDN (the origin's header) or be a proxy in front of the origin. Edge or origin: unclear from the header alone."
