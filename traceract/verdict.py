@@ -246,12 +246,81 @@ def _tls(r: LayerResult, ev: list[Evidence], host: str) -> _Finding:
 
 # ---------------------------------------------------------------- HTTP
 
+# Cloudflare-generated origin errors (520-526): the Cloudflare -> origin leg failed, not the visitor -> Cloudflare leg.
+# Source: developers.cloudflare.com 5xx error docs (+ the timeouts table on the HTTP/2-to-origin page), checked 2026-12-10.
+# (headline, what-it-means, checks, confidence-when-Cloudflare-is-detected)
+_CF_52X = {
+    520: ("Cloudflare got an empty or unexpected response from the origin",
+          "The origin accepted the connection but sent something Cloudflare could not use: for example oversized "
+          "headers, or a connection closed early (app crash, process restart).",
+          ["Check the origin's error log around this request: crash, restart, header size limits"], "medium"),
+    521: ("Cloudflare could not connect to the origin: connection refused",
+          "The origin refused Cloudflare's connection: the web server is down or not listening on the port Cloudflare "
+          "uses, or a firewall on the origin is rejecting Cloudflare's IP addresses.",
+          ["Is the web server running and listening on the port your SSL mode uses (typically 80 for Flexible, "
+           "443 for Full/Full strict)?",
+           "Allow Cloudflare's published IP ranges (cloudflare.com/ips) in the origin firewall / security group"], "high"),
+    522: ("Cloudflare could not open a TCP connection to the origin: timed out",
+          "The SYN sent to the origin went unanswered (Cloudflare's docs give a TCP handshake timeout of about 19 "
+          "seconds). Usual causes: a firewall or security group that does not allow Cloudflare's IP ranges, a wrong "
+          "origin IP in Cloudflare DNS, or an origin that is down or overloaded.",
+          ["Origin firewall / security group must allow Cloudflare's IP ranges on the origin port",
+           "Is the origin listening on the expected port, and is the IP in the Cloudflare DNS record the real origin IP?"],
+          "high"),
+    523: ("Cloudflare cannot reach the origin",
+          "Typical cause: the origin's IP changed but the Cloudflare DNS record was not updated. It can also be a "
+          "network problem between Cloudflare and the origin.",
+          ["Compare the A/AAAA record in Cloudflare DNS with the origin's actual public IP"], "high"),
+    524: ("Cloudflare connected to the origin, but it did not answer in time",
+          "A TCP connection worked, so this is a slow request, not a network block. Cloudflare's docs list a default "
+          "read timeout of 125 seconds for this error.",
+          ["Find the slow request in the origin's logs (long query, heavy job)",
+           "Move long work to a background job, or raise origin-side timeouts where that makes sense"], "high"),
+    525: ("The TLS handshake between Cloudflare and the origin failed",
+          "Cloudflare's SSL mode (Full or Full strict) connects to the origin over HTTPS, but the handshake failed: "
+          "no working TLS on the origin, or a network or certificate problem there.",
+          ["Does the origin serve TLS on 443 with a certificate and compatible TLS versions/ciphers?",
+           "No certificate on the origin yet? Install one (a Cloudflare Origin CA certificate works with Full strict), "
+           "or choose the SSL mode deliberately"], "high"),
+    526: ("Cloudflare does not accept the origin's certificate",
+          "The certificate on the origin is not valid under the current SSL mode (Full strict needs a valid, "
+          "unexpired certificate that matches the hostname).",
+          ["Check the origin certificate's expiry, hostname and chain"], "high"),
+}
+
+_CF_LOOP_WHY = (" Cloudflare is in the path. Its documentation lists these causes: SSL mode Flexible (Cloudflare talks "
+                "plain HTTP to the origin) while the origin redirects HTTP to HTTPS; SSL mode Full/Full strict while "
+                "the origin redirects HTTPS to HTTP; 'Always Use HTTPS' or HSTS fighting the origin's own redirects; "
+                "or conflicting redirect rules.")
+_CF_LOOP_CHECKS = [
+    "Cloudflare SSL/TLS mode: Flexible + an HTTPS redirect at the origin makes a loop. Use Full (strict) (needs a "
+    "certificate on the origin) or remove the origin's redirect",
+    "Compare 'Always Use HTTPS' and Redirect/Page Rules with the origin's own redirects"]
+
+
+def _cloudflare_52x(status: int, ev: list[Evidence], edges: list[str]) -> _Finding:
+    headline, what, checks, conf_seen = _CF_52X[status]
+    seen = "cloudflare" in edges
+    why = (f"HTTP {status} is an error Cloudflare itself generates for the leg between Cloudflare and your origin; "
+           f"it says nothing about the visitor's side. {what}")
+    if not seen:
+        why += (" No Cloudflare headers were detected in this response, so the attribution to Cloudflare rests on "
+                "the status code alone.")
+    conf = conf_seen if seen else ("medium" if conf_seen == "high" else "low")
+    isolate = ("Isolate it: bypass Cloudflare and talk to the origin directly, e.g. "
+               "curl.exe -vk --resolve <your-host>:443:<origin-ip> https://<your-host>/")
+    return _Finding(headline, why, conf, _edge_cites(ev, ["cloudflare"]) if seen else [],
+                    checks + [isolate, "Look this request up by its Ray ID (the cf-ray header) in Cloudflare's logs"])
+
+
 def _http_status(status: int, reason: str, ev: list[Evidence]) -> _Finding:
     block = [e for e in ev if e.role == "waf" and e.signal.startswith("body matches")]
     edges = _edges(ev)
     via = f" via {', '.join(edges)}" if edges else ""
     ua = ("This tool sends the User-Agent 'traceract/0.1' and has no browser fingerprint: some WAFs block "
           "that while letting a browser through.")
+    if status in _CF_52X:
+        return _cloudflare_52x(status, ev, edges)
     if status >= 400 and block:
         e = block[0]
         return _Finding(
@@ -364,11 +433,17 @@ def _http(r: LayerResult, ev: list[Evidence], host: str) -> _Finding:
         return _Finding(
             "Redirect loop",
             "The redirects lead back to a URL already visited: " + " -> ".join(hops[-4:]) +
-            ". Typical cause: an http/https or www/non-www rule fighting a proxy that hides the original scheme.",
-            "high", [], ["Check the redirect rules at the origin and at the edge (SSL mode / forwarded proto)"])
+            ". Typical cause: an http/https or www/non-www rule fighting a proxy that hides the original scheme."
+            + (_CF_LOOP_WHY if "cloudflare" in edges else ""),
+            "high", _edge_cites(ev, ["cloudflare"]) if "cloudflare" in edges else [],
+            (_CF_LOOP_CHECKS if "cloudflare" in edges else [])
+            + ["Check the redirect rules at the origin and at the edge (SSL mode / forwarded proto)"])
     if k == "TOO_MANY_REDIRECTS":
-        return _Finding("Too many redirects", "More than 10 hops without reaching a final page.",
-                        "high", [], ["Look at the hop list above for the pattern"])
+        return _Finding("Too many redirects",
+                        "More than 10 hops without reaching a final page."
+                        + (_CF_LOOP_WHY if "cloudflare" in edges else ""),
+                        "high", _edge_cites(ev, ["cloudflare"]) if "cloudflare" in edges else [],
+                        (_CF_LOOP_CHECKS if "cloudflare" in edges else []) + ["Look at the hop list above for the pattern"])
     if k == "DNS_FAIL":
         return _Finding("A redirect points to a name that does not resolve", r.error or "", "high", [],
                         ["Fix the redirect target"])
