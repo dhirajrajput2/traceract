@@ -4,7 +4,7 @@ Rules (ye isi tool ki imaandari ka hissa hain):
   * `confidence` is baat ka hai ki CAUSE (wajah) kitni pakki hai, sirf symptom nahi. Symptom hamesha fact hai
     ("TCP timeout aaya"), par wajah ("firewall DROP") aksar andaaza hota hai. Wo low rehta hai.
   * Evidence (CDN/WAF) wajah ko mazboot karta hai, par kabhi confidence ko khud se upar nahi chadhata:
-    403 + sirf "Cloudflare maujood hai" = low. 403 + "Cloudflare ka block page mila" = high.
+    403 + sirf "Cloudflare maujood hai" = low. 403 + "Cloudflare ka block page mila" = medium, aur high tab hi jab wo block-page rule asli block page pe dekha ja chuka ho (seen: live).
   * Har verdict ke saath `based_on` (kaunsa evidence) aur `next_checks` (agla kadam) aate hain.
   * Jo error code pehchana nahi, uska generic verdict low confidence pe aata hai. Crash nahi hota.
 """
@@ -56,6 +56,11 @@ def _edges(evidence: list[Evidence]) -> list[str]:
         if e.role in _EDGE_ROLES and e.confidence in ("high", "medium"):
             best[e.component] = max(best.get(e.component, 0), _RANK[e.confidence])
     return [c for c, _ in sorted(best.items(), key=lambda kv: (-kv[1], kv[0]))]
+
+
+def _live(evidence: list[Evidence], component: str | None = None) -> bool:
+    """Kya is component ka koi rule asli response pe dekha ja chuka hai (seen: live)? Docs-only rule pe confidence cap hota hai."""
+    return any(e.seen == "live" for e in evidence if component is None or e.component == component)
 
 
 def _edge_cites(evidence: list[Evidence], names: list[str]) -> list[str]:
@@ -272,8 +277,8 @@ _CF_52X = {
           "network problem between Cloudflare and the origin.",
           ["Compare the A/AAAA record in Cloudflare DNS with the origin's actual public IP"], "high"),
     524: ("Cloudflare connected to the origin, but it did not answer in time",
-          "A TCP connection worked, so this is a slow request, not a network block. Cloudflare's docs list a default "
-          "read timeout of 125 seconds for this error.",
+          "A TCP connection worked, so this is a slow request, not a network block. Cloudflare's docs give a default "
+          "read timeout of roughly two minutes for this error (the exact figure differs between docs pages and plans).",
           ["Find the slow request in the origin's logs (long query, heavy job)",
            "Move long work to a background job, or raise origin-side timeouts where that makes sense"], "high"),
     525: ("The TLS handshake between Cloudflare and the origin failed",
@@ -307,6 +312,10 @@ def _cloudflare_52x(status: int, ev: list[Evidence], edges: list[str]) -> _Findi
         why += (" No Cloudflare headers were detected in this response, so the attribution to Cloudflare rests on "
                 "the status code alone.")
     conf = conf_seen if seen else ("medium" if conf_seen == "high" else "low")
+    if seen and not _live(ev, "cloudflare"):
+        # Cloudflare sirf docs-only rule se pakda gaya: attribution 'high' nahi ho sakti
+        conf = "medium" if conf == "high" else conf
+        why += " The Cloudflare detection itself rests only on rules not yet seen live, so confidence is capped at medium."
     isolate = ("Isolate it: bypass Cloudflare and talk to the origin directly, e.g. "
                "curl.exe -vk --resolve <your-host>:443:<origin-ip> https://<your-host>/")
     return _Finding(headline, why, conf, _edge_cites(ev, ["cloudflare"]) if seen else [],
@@ -322,12 +331,19 @@ def _http_status(status: int, reason: str, ev: list[Evidence]) -> _Finding:
     if status in _CF_52X:
         return _cloudflare_52x(status, ev, edges)
     if status >= 400 and block:
-        e = block[0]
+        live_block = [x for x in block if x.seen == "live"]
+        e = (live_block or block)[0]
+        # Confidence evidence se upar nahi jaati: jo block-page rule asli block page pe dekha nahi gaya (seen: docs),
+        # uske bharose verdict 'high' nahi ho sakta.
+        conf = "high" if live_block else "medium"
+        cap = ("" if live_block else
+               f" This block-page rule has not been seen on a real {e.component} block page yet (seen: docs), "
+               "so confidence is capped at medium.")
         return _Finding(
             f"Blocked by {e.component} (block page recognised)",
             f"HTTP {status}, and the response body matches {e.component}'s block page: the security layer refused "
-            f"the request instead of the origin. {ua}",
-            "high", [_cite(x) for x in block[:2]],
+            f"the request instead of the origin. {ua}{cap}",
+            conf, [_cite(x) for x in block[:2]],
             ["Open the URL in a browser: if it loads there, your tool's UA/IP is what was flagged",
              "The block page usually shows a ray/reference ID: give it to the site owner"])
     if status == 403:

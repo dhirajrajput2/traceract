@@ -146,7 +146,8 @@ def render_evidence(evidence, http_ran: bool = True) -> None:
     for e in evidence:
         style = _CONF_STYLE.get(e.confidence, "")
         console.print(f" [{style}]{e.confidence:<6}[/{style}] {escape(e.component):<11} {escape(e.role):<13} "
-                      f"{escape(e.layer):<5} {escape(e.signal)} = {escape(e.raw)}")
+                      f"{escape(e.layer):<5} {escape(e.signal)} = {escape(e.raw)}"
+                      + (" [dim](rule not yet seen live)[/dim]" if e.seen == "docs" else ""))
         if e.confidence == "low" and e.note:
             console.print(f"          [dim]guess only: {escape(e.note)}[/dim]")
     console.print()

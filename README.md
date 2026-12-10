@@ -77,7 +77,7 @@ VERDICT   DNS skipped   TCP FAIL   TLS not run   HTTP not run
 | TCP | `TIMEOUT` | no reply: a firewall DROP is *one* possibility, host down or loss are others | low |
 | TLS | `CERT_EXPIRED`, `HOSTNAME_MISMATCH`, `SELF_SIGNED` | the certificate itself is the problem | high |
 | TLS | `UNTRUSTED_ISSUER` | untrusted CA **or** a missing intermediate (indistinguishable here) | medium |
-| HTTP | 403 with a recognised block page | blocked by that vendor's security layer | high |
+| HTTP | 403 with a recognised block page | blocked by that vendor's security layer | medium (high only if that block-page rule was seen live) |
 | HTTP | 403 with only a CDN present | edge or origin? headers cannot tell | low |
 | HTTP | 502 behind an identified CDN | the origin gave the edge a bad reply | medium |
 | HTTP | 502 with no proxy identified | unconfirmed: some servers emit 502 themselves | low |
@@ -89,7 +89,7 @@ generic verdict at low confidence instead of crashing.
 
 1. **Signatures are data, not code.** They live in `traceract/detect/signatures/*.yaml`.
 2. **Confidence is never inflated.** A component's confidence is that of its strongest single signal. A 403 plus
-   "Cloudflare is present" is low; a 403 plus Cloudflare's block page is high.
+   "Cloudflare is present" is low; a 403 plus Cloudflare's block page is medium until that block-page rule has been seen live, then high.
 3. **No match is not "nothing there".** Proxies can strip headers; the output says so.
 4. **Each rule says whether this tool has actually seen it** (`seen: live`) or only wrote it from documentation
    (`seen: docs`). Treat `docs` rules as unverified.

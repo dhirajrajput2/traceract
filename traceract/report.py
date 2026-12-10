@@ -68,9 +68,9 @@ def to_markdown(target: Target, results: list[LayerResult], evidence: list[Evide
 
     out += ["## Evidence", ""]
     if evidence:
-        out += ["| confidence | component | role | layer | signal | value |", "|---|---|---|---|---|---|"]
-        out += [f"| {e.confidence} | {_cell(e.component)} | {e.role} | {e.layer} | {_cell(e.signal)} | {_cell(e.raw)} |"
-                for e in evidence]
+        out += ["| confidence | component | role | layer | signal | value | rule seen |", "|---|---|---|---|---|---|---|"]
+        out += [f"| {e.confidence} | {_cell(e.component)} | {e.role} | {e.layer} | {_cell(e.signal)} | {_cell(e.raw)} "
+                f"| {e.seen or '?'} |" for e in evidence]
         low = [e for e in evidence if e.confidence == "low" and e.note]
         if low:
             out += [""] + [f"- Guess only ({_cell(e.component)}): {_cell(e.note)}" for e in low]

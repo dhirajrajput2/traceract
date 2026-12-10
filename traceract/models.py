@@ -56,3 +56,4 @@ class Evidence:
     confidence: str     # high | medium | low
     raw: str = ""       # jo actual value mili
     note: str = ""      # signature ka note: is signal ki limit (jaise "DROP ya host down, prove nahi hota")
+    seen: str = ""      # live = rule asli response pe dekha gaya | docs = docs/yaad se, abhi dekha nahi | "" = pata nahi

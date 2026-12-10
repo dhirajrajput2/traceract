@@ -170,7 +170,7 @@ def detect(results: list[LayerResult], signatures: list[dict] | None = None) -> 
                 raw = f"{value} on {n} IP{'s' if n != 1 else ''}"
             found.append(Evidence(component=sig["component"], role=rule.get("role", sig["role"]),
                                   layer=layer, signal=signal, confidence=rule["confidence"], raw=raw,
-                                  note=rule.get("note", "")))
+                                  note=rule.get("note", ""), seen=rule.get("seen", "")))
     found.sort(key=lambda e: (-CONFIDENCE_RANK[e.confidence], e.component, e.layer, e.signal))
     return found
 

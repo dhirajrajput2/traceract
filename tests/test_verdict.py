@@ -127,10 +127,12 @@ class TlsVerdicts(unittest.TestCase):
 
 
 class HttpVerdicts(unittest.TestCase):
-    def test_cloudflare_block_page_is_high(self):
+    def test_cloudflare_block_page_is_capped_at_medium_while_its_rule_is_unverified(self):
+        # block-page rule 'seen: docs' hai: asli block page pe dekha nahi gaya, isliye high nahi ho sakta
         v = verdict(dns_ok(), tcp_ok(), tls_ok(), http_status(
             403, [("server", "cloudflare"), ("cf-ray", "x-BOM")], "<title>Attention Required! | Cloudflare</title>"))
-        self.assertEqual(v.confidence, "high")
+        self.assertEqual(v.confidence, "medium")
+        self.assertIn("capped at medium", v.why)
         self.assertIn("Blocked by cloudflare", v.headline)
         self.assertTrue(any("body matches" in b for b in v.based_on))
         self.assertIn("User-Agent", v.why)
@@ -302,7 +304,7 @@ class EndToEnd(unittest.TestCase):
 
     def test_cloudflare_block_page_end_to_end(self):
         v = self.run_chain("/cfblock")
-        self.assertEqual((v.code, v.confidence), ("HTTP_403", "high"))
+        self.assertEqual((v.code, v.confidence), ("HTTP_403", "medium"))
         self.assertIn("Blocked by cloudflare", v.headline)
 
     def test_edge_403_without_block_page_stays_low(self):
