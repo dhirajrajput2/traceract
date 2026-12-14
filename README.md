@@ -26,13 +26,15 @@ Without installing: `pip install -r requirements.txt`, then `python -m traceract
 ## Usage
 
 ```
-traceract <url> [--timeout SECONDS] [--report FILE.json] [--md FILE.md]
+traceract <url> [-d] [--timeout SECONDS] [--no-anim] [--report FILE.json] [--md FILE.md]
 ```
 
 | option | meaning |
 |---|---|
 | `url` | `https://example.com`, `example.com` (https assumed), `http://host:8080/path`, `https://[::1]:8443/` |
 | `--timeout` | per-layer timeout in seconds (default 5). Slow paths need `--timeout 20`. |
+| `-d`, `--details` | show every field of every layer, not just the short summary |
+| `--no-anim` | no live animation (it is switched off by itself when output is a pipe or a file) |
 | `--report FILE` | full raw result as JSON |
 | `--md FILE` | readable markdown report (verdict, path, layers, evidence, hops, limits) |
 
@@ -40,7 +42,66 @@ Exit code: `0` all layers ok, `1` a layer failed, `2` bad input.
 
 ## What you get
 
-For each layer, raw evidence and timings. Then three summaries.
+By default you get a short, plain-English picture. On a terminal the top part is **live**: a packet moves along
+`YOU -> DNS -> TCP -> TLS -> HTTP -> SITE`, the running layer shows a spinner and a timer, and every finished layer turns
+into one line saying what happened. When output goes to a pipe or a file (or with `--no-anim`) you get only the final picture.
+
+A healthy request (captured against a local test server, so the Cloudflare-style headers are simulated):
+
+```
+Tracing http://127.0.0.1:8080/   3.2 ms
+
+YOU ──────── DNS ──────── TCP ──────── TLS ──────── HTTP ──────── SITE
+
+DNS   SKIP       0.0 ms  already an IP address, no lookup needed
+TCP   OK         0.9 ms  connected to 127.0.0.1:8080
+TLS   SKIP       0.0 ms  plain http: nothing is encrypted
+HTTP  OK         2.0 ms  301 -> 200 OK  at http://127.0.0.1:8080/home
+
+IN FRONT OF THE SITE  (what else answers on the way)
+  cloudflare  CDN  sure  header cf-ray (hop 2) = 8a1f2c3d4e5f6a7b-BOM
+  path: You -> DNS -> Edge: cloudflare [cdn] -> Origin (not directly visible)
+
+╭─ RESULT ─────────────────────────────────────────────────────────────────────────────────────╮
+│ ALL GOOD  final answer: 200 OK   (total 2.9 ms)                                              │
+╰──────────────────────────────────────────────────────────────────────────────────────────────╯
+more:  --details (every field)   --md report-x.md (save)   --no-anim
+```
+
+When something breaks, the red segment shows where, and the box says why, how sure the tool is, and what to check next:
+
+```
+Tracing http://127.0.0.1:50000/   0.5 ms
+
+YOU ──────── DNS ────X··· TCP ········ TLS ········ HTTP ········ SITE
+
+DNS   SKIP       0.0 ms  already an IP address, no lookup needed
+TCP   FAIL       0.5 ms  REFUSED: RST received: host is reachable but nothing listens on this p…
+TLS   not run
+HTTP  not run
+
+╭─ RESULT ─────────────────────────────────────────────────────────────────────────────────────╮
+│ BROKE AT TCP                                                                                 │
+│ Port 50000 refused the connection (RST)                                                      │
+│ How sure about the cause: sure                                                               │
+│ Why: Every IP answered with a reset: the host is reachable but nothing listens on port       │
+│ 50000, or a firewall is actively rejecting.                                                  │
+│ Check next:                                                                                  │
+│   1. Is the service running and bound to this port (not only to 127.0.0.1)?                  │
+│   2. Right port? https defaults to 443 and http to 80                                        │
+│   3. Look for firewall REJECT rules                                                          │
+╰──────────────────────────────────────────────────────────────────────────────────────────────╯
+more:  --details (every field)   --md report-x.md (save)   --no-anim
+```
+
+"How sure" is about the **cause**, not the symptom. A refused connection is certain; a timeout is only a guess,
+because a firewall drop, a dead host and packet loss look the same from outside.
+
+### `--details`
+
+Adds, after the summary, every field of every layer (resolver, all IPs, certificate fields, every redirect hop with
+timings and headers, cookie names and flags), the full evidence table with a "rule not yet seen live" tag where it applies,
+and the long verdict:
 
 ```
 PATH      You -> DNS -> Edge: fastly [cdn] -> Proxy: nginx? -> Proxy: varnish? -> Origin (not directly visible)
@@ -157,7 +218,7 @@ python -m unittest discover -s tests -t .
 ```
 
 Layer tests run against real local sockets, TLS servers and HTTP servers (certificates are generated in the test);
-DNS tests use a fake resolver. Nothing in the suite needs the internet.
+DNS tests use a fake resolver, and the animation is tested with a fake clock. Nothing in the suite needs the internet.
 
 ## Layout
 
@@ -170,7 +231,8 @@ traceract/
   verdict.py       "where, why, how sure, what next"
   path.py          the PATH line
   report.py        markdown report
-  render.py        terminal output (rich)
+  render.py        the detailed terminal blocks (rich), used by --details
+  ui.py            the default view: live packet animation + plain-English summary
   cli.py           arguments
 ```
 
