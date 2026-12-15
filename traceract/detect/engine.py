@@ -180,8 +180,12 @@ def summarize(evidence: list[Evidence]) -> list[dict]:
     out: dict[str, dict] = {}
     for e in evidence:
         s = out.setdefault(e.component, {"component": e.component, "confidence": e.confidence,
-                                         "signals": 0, "roles": [], "layers": []})
+                                         "signals": 0, "roles": [], "layers": [], "role_confidence": {}})
         s["signals"] += 1
+        # har role ki apni confidence: component 'high' hai toh uska har role high nahi ho jaata
+        have = s["role_confidence"].get(e.role)
+        if have is None or CONFIDENCE_RANK[e.confidence] > CONFIDENCE_RANK[have]:
+            s["role_confidence"][e.role] = e.confidence
         if CONFIDENCE_RANK[e.confidence] > CONFIDENCE_RANK[s["confidence"]]:
             s["confidence"] = e.confidence
         if e.role not in s["roles"]:

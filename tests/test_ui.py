@@ -3,6 +3,7 @@ import contextlib
 import io
 import json
 import os
+import re
 import socket
 import tempfile
 import threading
@@ -83,7 +84,7 @@ class HelperTests(unittest.TestCase):
               Evidence("firewall", "firewall", "tcp", "TCP failure", "low", "TIMEOUT", "guess", "docs")]
         rows = {r["component"]: r for r in ui.in_front_rows(ev)}
         self.assertEqual(rows["cloudflare"]["sure"], "sure")
-        self.assertEqual(rows["cloudflare"]["what"], "CDN, web firewall (WAF)")
+        self.assertEqual(rows["cloudflare"]["what"], "CDN, web firewall (likely)")      # waf sirf medium evidence se
         self.assertFalse(rows["cloudflare"]["unverified"])
         self.assertTrue(rows["sucuri"]["unverified"])             # docs-only rule pe tag
         self.assertEqual(rows["firewall"]["sure"], "guess")
@@ -284,6 +285,18 @@ class CliTests(unittest.TestCase):
         self.assertNotIn("\x1b", text)                              # terminal nahi, toh koi escape codes nahi
         with open(report, encoding="utf-8") as f:
             self.assertTrue(json.load(f)["verdict"]["ok"])
+
+    def test_header_time_and_result_total_are_the_same_number(self):
+        with serve(OK_ROUTE) as port:
+            _, text, _ = self.run_cli(f"http://127.0.0.1:{port}/")
+        header = re.search(r"Tracing \S+\s+(\d+(?:\.\d+)? (?:ms|s))", text).group(1)
+        total = re.search(r"\(total (\d+(?:\.\d+)? (?:ms|s))\)", text).group(1)
+        self.assertEqual(header, total)
+
+    def test_result_box_uses_the_wall_clock_time_it_is_given(self):
+        ok = mock.Mock(ok=True, notes=[])
+        self.assertIn("total 1.2 s", plain(ui.result_box(ok, [res("dns", ms=5)], 1234)))
+        self.assertIn("total 5.0 ms", plain(ui.result_box(ok, [res("dns", ms=5)])))      # purana tareeka fallback
 
     def test_failure_summary_says_where_how_sure_and_what_next(self):
         code, text, _ = self.run_cli(f"http://127.0.0.1:{closed_port()}/")

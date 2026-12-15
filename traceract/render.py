@@ -135,6 +135,7 @@ _CONF_STYLE = {"high": "bold green", "medium": "yellow", "low": "dim"}
 def render_evidence(evidence, http_ran: bool = True) -> None:
     """Detection ka output. Confidence hamesha saath dikhta hai: low ko fact ki tarah nahi dikhana."""
     from .detect.engine import summarize
+    from .path import role_marker
 
     if not evidence:
         if http_ran:
@@ -153,9 +154,11 @@ def render_evidence(evidence, http_ran: bool = True) -> None:
     console.print()
     for s in summarize(evidence):
         style = _CONF_STYLE.get(s["confidence"], "")
+        rc = s.get("role_confidence", {})
+        roles = ", ".join(r + role_marker(rc[r], s["confidence"]) if r in rc else r for r in s["roles"])
         console.print(f"[bold]DETECTED[/bold]  {escape(s['component'])}  "
                       f"([{style}]{s['confidence']}[/{style}], {s['signals']} signal"
-                      f"{'s' if s['signals'] != 1 else ''}; roles: {escape(', '.join(s['roles']))})")
+                      f"{'s' if s['signals'] != 1 else ''}; roles: {escape(roles)}; ? = less sure than the rest)")
     console.print()
 
 

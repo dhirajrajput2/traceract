@@ -24,7 +24,7 @@ def path_of(results, evidence=None):
 class PathTests(unittest.TestCase):
     def test_cloudflare_real_output(self):
         self.assertEqual(path_of(CLOUDFLARE),
-                         "You -> DNS (cloudflare) -> Edge: cloudflare [cdn, waf] -> Origin (not directly visible)")
+                         "You -> DNS (cloudflare) -> Edge: cloudflare [cdn, waf?] -> Origin (not directly visible)")   # waf sirf __cf_bm cookie (medium) se
 
     def test_aws_real_output(self):
         self.assertEqual(path_of(AWS), "You -> DNS -> Edge: cloudfront [cdn] -> Origin (not directly visible)")

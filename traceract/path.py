@@ -16,6 +16,7 @@ _RANK = {"high": 3, "medium": 2, "low": 1}
 _MARK = {"high": "", "medium": "?", "low": "??"}
 # (tier ka naam, kaunse roles us tier mein aate hain) -- upar wali tier pehle (bahar se andar)
 _TIERS = [("Edge", {"cdn", "waf"}), ("LB", {"load-balancer"}), ("Proxy", {"reverse-proxy"}), ("Origin", {"origin"})]
+_BY_RANK = {3: "high", 2: "medium", 1: "low"}
 LEGEND = "no marker = high confidence, ? = medium, ?? = low (a guess). Order inside one tier is not known."
 
 
@@ -26,19 +27,24 @@ class PathNode:
     confidence: str | None = None
 
 
+def role_marker(conf: str, best: str) -> str:
+    """Role ka marker, sirf tab jab wo uske component ki best confidence se kam ho (warna node ka marker kaafi hai)."""
+    return _MARK[conf] if _RANK[conf] < _RANK[best] else ""
+
+
 def _components(evidence: list[Evidence]) -> dict[str, dict]:
-    """component -> {'roles': set, 'confidence': best, 'dns_provider': bool} (firewall alag hai)."""
+    """component -> {'roles': set, 'role_conf': {role: best confidence}, 'dns_provider': bool} (firewall alag hai)."""
     out: dict[str, dict] = {}
     for e in evidence:
         if e.role == "firewall":
             continue
-        c = out.setdefault(e.component, {"roles": set(), "rank": 0, "conf": None, "dns_provider": False})
+        c = out.setdefault(e.component, {"roles": set(), "role_conf": {}, "dns_provider": False})
         if e.role == "dns-provider":
             c["dns_provider"] = True
             continue
         c["roles"].add(e.role)
-        if _RANK[e.confidence] > c["rank"]:
-            c["rank"], c["conf"] = _RANK[e.confidence], e.confidence
+        if _RANK[e.confidence] > _RANK.get(c["role_conf"].get(e.role), 0):
+            c["role_conf"][e.role] = e.confidence
     return out
 
 
@@ -57,9 +63,13 @@ def build_path(results: list[LayerResult], evidence: list[Evidence]) -> list[Pat
         for name in sorted(n for n, c in comps.items() if c["roles"] & roles and not (
                 tier != "Edge" and c["roles"] & _TIERS[0][1])):
             c = comps[name]
-            shown = sorted(c["roles"] & roles) if tier == "Edge" else []
-            nodes.append(PathNode(tier.lower(), f"{tier}: {name}{_MARK[c['conf']]}" +
-                                  (f" [{', '.join(shown)}]" if shown else ""), c["conf"]))
+            here = c["roles"] & roles
+            # node ki confidence = isi tier ke roles mein sabse mazboot; baaki tier ke roles ka isse lena-dena nahi
+            tier_conf = _BY_RANK[max(_RANK[c["role_conf"][r]] for r in here)]
+            # [cdn, waf?]: kamzor role apna alag marker leta hai, taaki 'waf' bhi cdn jitna pakka na lage
+            shown = [r + role_marker(c["role_conf"][r], tier_conf) for r in sorted(here)] if tier == "Edge" else []
+            nodes.append(PathNode(tier.lower(), f"{tier}: {name}{_MARK[tier_conf]}" +
+                                  (f" [{', '.join(shown)}]" if shown else ""), tier_conf))
 
     fw = [e for e in evidence if e.role == "firewall"]
     failed = next((r for r in results if not r.ok), None)
@@ -72,7 +82,8 @@ def build_path(results: list[LayerResult], evidence: list[Evidence]) -> list[Pat
     origin = sorted(n for n, c in comps.items() if "origin" in c["roles"])
     if origin:
         for name in origin:
-            nodes.append(PathNode("origin", f"Origin: {name}{_MARK[comps[name]['conf']]}", comps[name]["conf"]))
+            conf = comps[name]["role_conf"]["origin"]
+            nodes.append(PathNode("origin", f"Origin: {name}{_MARK[conf]}", conf))
     else:
         nodes.append(PathNode("origin", "Origin (not directly visible)"))
     return nodes

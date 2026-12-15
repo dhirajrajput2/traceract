@@ -80,7 +80,7 @@ def main(argv: list[str] | None = None) -> int:
         render_verdict(verdict)
     else:
         render_in_front(console, evidence, format_path(nodes) if http_ran else None, http_ran)
-        console.print(result_box(verdict, results))
+        console.print(result_box(verdict, results, trace.elapsed_ms()))
         console.print("[dim]more:  --details (every field)   --md report-x.md (save)   --no-anim[/dim]")
         console.print()
 

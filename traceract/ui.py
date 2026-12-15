@@ -35,7 +35,7 @@ CONF_STYLE = {"high": "bold green", "medium": "yellow", "low": "red"}
 SURE_PHRASES = {"high": "sure", "medium": "likely (probable, not proven)",
                 "low": "only a guess (other causes look the same from here)"}
 ROLE_WORDS = {
-    "cdn": "CDN", "waf": "web firewall (WAF)", "reverse-proxy": "reverse proxy", "load-balancer": "load balancer",
+    "cdn": "CDN", "waf": "web firewall", "reverse-proxy": "reverse proxy", "load-balancer": "load balancer",
     "dns-provider": "hosts the DNS", "firewall": "network firewall (a guess)", "origin": "origin server",
 }
 
@@ -165,26 +165,41 @@ def track_text(states: dict, phase: float, g: dict) -> Text:
     return t
 
 
+ROLE_ORDER = ["cdn", "waf", "load-balancer", "reverse-proxy", "origin", "firewall", "dns-provider"]
+
+
 def in_front_rows(evidence: list[Evidence]) -> list[dict]:
-    """Evidence ko component-wise simple rows mein. Confidence kabhi badhti nahi: sabse mazboot single signal."""
+    """Evidence ko component-wise simple rows mein. Confidence kabhi badhti nahi.
+
+    Table 'raaste mein kaun hai' ka hai, isliye component ki confidence aur 'why' traffic ke raaste ke roles
+    (cdn, waf, proxy...) se aate hain. DNS host hona alag baat hai: wo sirf tab base banta hai jab koi aur role ho hi nahi.
+    """
     by: dict[str, list[Evidence]] = {}
     for e in evidence:
         by.setdefault(e.component, []).append(e)
     rows = []
     for comp, evs in by.items():
-        best = max(evs, key=lambda e: (RANK[e.confidence], e.seen == "live"))
-        roles: list[str] = []
+        role_conf: dict[str, str] = {}                      # har role ki apni best confidence
         for e in evs:
-            if e.role not in roles:
-                roles.append(e.role)
+            if RANK[e.confidence] > RANK.get(role_conf.get(e.role), 0):
+                role_conf[e.role] = e.confidence
+        basis = [r for r in role_conf if r != "dns-provider"] or ["dns-provider"]
+        top = max(RANK[role_conf[r]] for r in basis)
+        conf = next(c for c, rk in RANK.items() if rk == top)
+        best = max((e for e in evs if e.role in basis), key=lambda e: (RANK[e.confidence], e.seen == "live"))
+        roles = []
+        for r in sorted(role_conf, key=lambda r: ROLE_ORDER.index(r) if r in ROLE_ORDER else len(ROLE_ORDER)):
+            word = ROLE_WORDS.get(r, r)
+            # kamzor role 'sure' nahi lagna chahiye: "CDN, web firewall (likely)"
+            roles.append(word if RANK[role_conf[r]] >= top else f"{word} ({CONF_WORDS[role_conf[r]]})")
         why = f"{best.signal} = {best.raw}"
         rows.append({
             "component": comp,
-            "what": ", ".join(ROLE_WORDS.get(r, r) for r in roles),
-            "confidence": best.confidence,
-            "sure": CONF_WORDS[best.confidence],
+            "what": ", ".join(roles),
+            "confidence": conf,
+            "sure": CONF_WORDS[conf],
             "why": why if len(why) <= 58 else why[:55] + "...",
-            "unverified": best.seen != "live",          # strongest signal wala rule asli site pe dekha nahi gaya
+            "unverified": best.seen != "live",              # strongest signal wala rule asli site pe dekha nahi gaya
         })
     return sorted(rows, key=lambda r: (-RANK[r["confidence"]], r["component"]))
 
@@ -214,6 +229,10 @@ class LiveTrace:
     def finalize(self) -> None:
         self.t_end = self.clock()
 
+    def elapsed_ms(self) -> float:
+        """Header aur RESULT box dono yahi ek number dikhate hain (pehle header wall-clock tha, box layers ka jod)."""
+        return ((self.t_end or self.clock()) - self.t0) * 1000
+
     # ---- rendering
     def __rich__(self):
         now = self.clock()
@@ -221,7 +240,7 @@ class LiveTrace:
                      Text(""), self._rows(now))
 
     def _header(self, now: float) -> Text:
-        elapsed = ((self.t_end or now) - self.t0) * 1000
+        elapsed = self.elapsed_ms()
         return Text.assemble(("Tracing ", "bold"), (pretty_url(self.target), "bold cyan"),
                              (f"   {fmt_time(elapsed)}", "dim"))
 
@@ -274,11 +293,11 @@ def render_in_front(console, evidence: list[Evidence], path_text: str | None, ht
     console.print()
 
 
-def result_box(v, results: list[LayerResult]) -> Panel:
+def result_box(v, results: list[LayerResult], elapsed_ms: float | None = None) -> Panel:
     """Ek chhota box: kya hua, kitna pakka, agla kadam. Poori detail --details mein."""
     lines: list[Text] = []
     if v.ok:
-        total = sum(r.duration_ms for r in results)
+        total = elapsed_ms if elapsed_ms is not None else sum(r.duration_ms for r in results)
         http = next((r for r in results if r.layer == "http"), None)
         final = ""
         if http and (http.data or {}).get("final_status"):

@@ -49,21 +49,21 @@ into one line saying what happened. When output goes to a pipe or a file (or wit
 A healthy request (captured against a local test server, so the Cloudflare-style headers are simulated):
 
 ```
-Tracing http://127.0.0.1:8080/   3.2 ms
+Tracing http://127.0.0.1:8080/   3.0 ms
 
 YOU ──────── DNS ──────── TCP ──────── TLS ──────── HTTP ──────── SITE
 
 DNS   SKIP       0.0 ms  already an IP address, no lookup needed
-TCP   OK         0.9 ms  connected to 127.0.0.1:8080
+TCP   OK         1.0 ms  connected to 127.0.0.1:8080
 TLS   SKIP       0.0 ms  plain http: nothing is encrypted
-HTTP  OK         2.0 ms  301 -> 200 OK  at http://127.0.0.1:8080/home
+HTTP  OK         1.8 ms  301 -> 200 OK  at http://127.0.0.1:8080/home
 
 IN FRONT OF THE SITE  (what else answers on the way)
   cloudflare  CDN  sure  header cf-ray (hop 2) = 8a1f2c3d4e5f6a7b-BOM
   path: You -> DNS -> Edge: cloudflare [cdn] -> Origin (not directly visible)
 
 ╭─ RESULT ─────────────────────────────────────────────────────────────────────────────────────╮
-│ ALL GOOD  final answer: 200 OK   (total 2.9 ms)                                              │
+│ ALL GOOD  final answer: 200 OK   (total 3.0 ms)                                              │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────╯
 more:  --details (every field)   --md report-x.md (save)   --no-anim
 ```
@@ -76,7 +76,7 @@ Tracing http://127.0.0.1:50000/   0.5 ms
 YOU ──────── DNS ────X··· TCP ········ TLS ········ HTTP ········ SITE
 
 DNS   SKIP       0.0 ms  already an IP address, no lookup needed
-TCP   FAIL       0.5 ms  REFUSED: RST received: host is reachable but nothing listens on this p…
+TCP   FAIL       0.4 ms  REFUSED: RST received: host is reachable but nothing listens on this p…
 TLS   not run
 HTTP  not run
 
