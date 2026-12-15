@@ -4,6 +4,34 @@
 why, how confident it is, and which CDN/WAF/proxy is on the path. README is user documentation; this file is for
 working on the code.
 
+## Start here (read before touching code)
+
+Repository docs are the source of truth. Do not rely on conversation history, and do not assume a fresh session
+remembers an audit or a plan:
+
+1. Read this file.
+2. Read `docs/audits/stage-14-status.md` for the live state of the current stage.
+3. Read `docs/audits/technical-audit.md` before modifying any module it lists; it holds the complete findings,
+   reproductions, affected files, and acceptance criteria.
+4. Read `ROADMAP.md` (staged plan) and `TODO.md` (actionable tasks).
+
+Rules for every session:
+
+- **Resume from the repo, not from chat.** After compaction or in a new session, find the first fix in
+  `docs/audits/stage-14-status.md` that is not `COMPLETED` and continue there.
+- **Update `docs/audits/stage-14-status.md` after each completed fix** (status, files, tests, exact command,
+  result, remaining issues) and keep `TODO.md` in sync in the same change set.
+- **Preserve security and privacy requirements.** Cookie values must never be stored, rendered, or serialized;
+  server-controlled text must be sanitized before terminal/report output; never add an insecure-TLS switch.
+  `technical-audit.md` §F lists the full set.
+- **Never claim a test passed unless it was executed in this session and the output was seen.** Record the exact
+  command and the `Ran N tests` / `OK` result.
+- **A fix is complete only when** code changed, a regression test covers it, the full suite passes, and the status
+  file is updated.
+- **Do not start a later stage** (15+) until the current stage is complete or explicitly deferred in the status
+  file.
+- **Do not commit or push without approval.**
+
 ## Commands
 
 - Use the existing venv: `.venv\Scripts\python.exe` (Windows) or `.venv/bin/python` (Linux/macOS). Python 3.12 is
