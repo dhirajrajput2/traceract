@@ -20,7 +20,7 @@ from .target import TargetError, parse_target
 
 
 def _build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(prog="traceract", description="Trace a request layer by layer.")
+    p = argparse.ArgumentParser(prog="trace", description="Trace a request layer by layer.")
     p.add_argument("url", help="e.g. https://example.com or example.com:8443/path")
     p.add_argument("--timeout", type=float, default=5.0, help="per-layer timeout in seconds (default 5)")
     p.add_argument("--report", metavar="FILE", help="save the full raw result as JSON")
@@ -45,7 +45,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         target = parse_target(args.url)
     except TargetError as exc:
-        print(f"traceract: error: {exc}", file=sys.stderr)
+        print(f"trace: error: {exc}", file=sys.stderr)
         return 2
 
     trace = LiveTrace(target, glyphs_for(console))

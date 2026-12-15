@@ -4,7 +4,7 @@ Trace a web request layer by layer (DNS, TCP, TLS, HTTP), say **where** it break
 CDN / WAF / proxy / firewall signals show up on the path, each with an honest confidence level.
 
 ```
-traceract www.python.org
+trace www.python.org
 ```
 
 It is an X-ray of the *network path*, not a browser: it cannot see browser cache, HSTS preload, extensions, or what
@@ -17,8 +17,8 @@ Python 3.11+ (developed and tested on 3.12, Windows and Linux).
 ```powershell
 python -m venv .venv
 .venv\Scripts\Activate.ps1          # Linux/macOS: source .venv/bin/activate
-pip install -e .                      # gives you the `traceract` command
-traceract example.com
+pip install -e .                      # gives you the `trace` command
+trace example.com
 ```
 
 Without installing: `pip install -r requirements.txt`, then `python -m traceract example.com`.
@@ -26,7 +26,7 @@ Without installing: `pip install -r requirements.txt`, then `python -m traceract
 ## Usage
 
 ```
-traceract <url> [-d] [--timeout SECONDS] [--no-anim] [--report FILE.json] [--md FILE.md]
+trace <url> [-d] [--timeout SECONDS] [--no-anim] [--report FILE.json] [--md FILE.md]
 ```
 
 | option | meaning |

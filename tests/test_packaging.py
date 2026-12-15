@@ -23,7 +23,7 @@ class PackagingTests(unittest.TestCase):
         self.assertTrue(list(SIGNATURE_DIR.glob("*.yaml")), "no signature files next to engine.py")
 
     def test_console_script_points_at_a_real_main(self):
-        target = PYPROJECT["project"]["scripts"]["traceract"]
+        target = PYPROJECT["project"]["scripts"]["trace"]
         module, func = target.split(":")
         source = (ROOT / (module.replace(".", "/") + ".py")).read_text(encoding="utf-8")
         self.assertRegex(source, rf"(?m)^def {func}\(")
