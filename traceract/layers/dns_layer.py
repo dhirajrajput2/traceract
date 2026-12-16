@@ -47,6 +47,11 @@ def _ms(start: float) -> float:
     return round((time.perf_counter() - start) * 1000, 2)
 
 
+def _remaining(deadline: float) -> float:
+    """Layer ke budget mein kitna time bacha hai (seconds)."""
+    return max(0.0, deadline - time.perf_counter())
+
+
 def _addr(ip: str) -> dict:
     return {"ip": ip, "family": "IPv6" if ipaddress.ip_address(ip).version == 6 else "IPv4"}
 
@@ -66,11 +71,16 @@ def _cname_chain(answer) -> list[dict]:
     return chain
 
 
-def _query(resolver, name: str, rdtype: str) -> dict:
-    """Ek DNS query. Kabhi raise nahi karta -- result dict mein ok/kind/message hota hai."""
+def _query(resolver, name: str, rdtype: str, lifetime: float | None = None) -> dict:
+    """Ek DNS query. Kabhi raise nahi karta -- result dict mein ok/kind/message hota hai.
+
+    `lifetime` diya to wahi per-query budget use hota hai (layer deadline ke andar rehne ke liye);
+    nahi diya to resolver ka apna default.
+    """
     start = time.perf_counter()
+    kwargs = {} if lifetime is None else {"lifetime": max(lifetime, 0.001)}
     try:
-        answer = resolver.resolve(name, rdtype)
+        answer = resolver.resolve(name, rdtype, **kwargs)
     except dns.exception.DNSException as exc:
         kind, message = _classify(exc)
         return {
@@ -91,15 +101,22 @@ def _query(resolver, name: str, rdtype: str) -> dict:
     }
 
 
-def _find_nameservers(resolver, host: str) -> dict:
+def _find_nameservers(resolver, host: str, deadline: float) -> dict:
     """NS record sirf zone ke apex pe milta hai (example.com pe, www.example.com pe nahi).
     Isliye host se shuru karke ek-ek label upar chadho jab tak NS mil jaye.
-    Bare TLD (.com) ko query nahi karte."""
+    Bare TLD (.com) ko query nahi karte.
+
+    Har NS query ko sirf layer ke bache hue budget ka hissa milta hai: slow resolver pe walk
+    `--timeout` se aage nahi jaata.
+    """
     labels = host.rstrip(".").split(".")
     start = time.perf_counter()
     for i in range(len(labels) - 1):
+        budget = _remaining(deadline)
+        if budget <= 0:
+            break
         zone = ".".join(labels[i:])
-        result = _query(resolver, zone, "NS")
+        result = _query(resolver, zone, "NS", lifetime=budget)
         # www.github.com CNAME hai: uska NS-query CNAME follow karke github.com ke NS laata hai.
         # Owner name queried zone se match na kare toh ye us zone ka apex nahi hai, upar chadho.
         if result["ok"] and result.get("owner") in (None, zone.lower()):
@@ -152,12 +169,13 @@ def run(target: Target, timeout: float = DEFAULT_TIMEOUT, resolver=None, prior=N
         resolver.lifetime = timeout           # ek query ka total time
 
     started = time.perf_counter()
-    a = _query(resolver, target.host, "A")
+    deadline = started + timeout          # poore layer ka budget, sirf ek query ka nahi
+    a = _query(resolver, target.host, "A", lifetime=_remaining(deadline))
     if a["kind"] in ("NXDOMAIN", "TIMEOUT"):
         # Naam hi nahi hai / resolver hi dead hai: AAAA bhi wahi jawab dega, wait mat karo.
         aaaa = {**a, "rdtype": "AAAA", "ms": 0.0, "skipped": True}
     else:
-        aaaa = _query(resolver, target.host, "AAAA")
+        aaaa = _query(resolver, target.host, "AAAA", lifetime=_remaining(deadline))
     resolve_ms = _ms(started)  # browser jise "DNS time" kehta hai: sirf A+AAAA
 
     addresses = [_addr(ip) for ip in a["records"]] + [_addr(ip) for ip in aaaa["records"]]
@@ -175,7 +193,7 @@ def run(target: Target, timeout: float = DEFAULT_TIMEOUT, resolver=None, prior=N
     if "TIMEOUT" in failed_kinds and not addresses:
         ns = {"zone": None, "nameservers": [], "ns_ms": 0.0}
     else:
-        ns = _find_nameservers(resolver, target.host)
+        ns = _find_nameservers(resolver, target.host, deadline)
 
     data = {
         "resolver": list(getattr(resolver, "nameservers", [])),
@@ -186,16 +204,17 @@ def run(target: Target, timeout: float = DEFAULT_TIMEOUT, resolver=None, prior=N
         "zone": ns["zone"],
         "nameservers": ns["nameservers"],
         "ns_ms": ns["ns_ms"],
+        "resolve_ms": resolve_ms,     # sirf A+AAAA (browser ka "DNS time"); duration poore layer ka wall time hai
         "warnings": warnings,
     }
 
     if addresses:
-        return LayerResult(layer=LAYER, ok=True, duration_ms=resolve_ms, data=data)
+        return LayerResult(layer=LAYER, ok=True, duration_ms=_ms(started), data=data)
 
     kinds = {q["kind"]: q["message"] for q in (a, aaaa) if not q["ok"]}
     kind = next(k for k in _FAILURE_PRIORITY if k in kinds) if any(k in kinds for k in _FAILURE_PRIORITY) else "ERROR"
     message = kinds.get(kind, "unknown DNS failure")
     return LayerResult(
-        layer=LAYER, ok=False, duration_ms=resolve_ms, data=data,
+        layer=LAYER, ok=False, duration_ms=_ms(started), data=data,
         error=f"{kind}: {message}", error_kind=kind,
     )

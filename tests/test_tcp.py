@@ -1,7 +1,9 @@
 """TCP layer ke tests: localhost pe asli sockets, internet ki zaroorat nahi."""
 import errno
 import socket
+import time
 import unittest
+from unittest import mock
 
 from traceract.layers import tcp_layer
 from traceract.models import LayerResult
@@ -42,14 +44,59 @@ class TcpTests(unittest.TestCase):
         self.assertEqual(r.data["connected_ip"], "127.0.0.1")
         self.assertEqual(len(r.data["warnings"]), 1)
 
-    def test_headline_time_is_until_first_connect_not_total_of_all_ips(self):
+    def test_headline_time_is_wall_time_and_stops_after_the_first_success(self):
         srv = socket.socket(); srv.bind(("127.0.0.1", 0)); srv.listen(5)
         t = parse_target(f"http://127.0.0.1:{srv.getsockname()[1]}")
+        t0 = time.perf_counter()
         r = tcp_layer.run(t, 5, prior=[dns_with("127.0.0.1", "127.0.0.1", "127.0.0.1")])
+        wall = (time.perf_counter() - t0) * 1000
         srv.close()
-        self.assertEqual(len(r.data["attempts"]), 3)                 # saare IPs abhi bhi try hote hain
-        self.assertEqual(r.duration_ms, r.data["attempts"][0]["ms"])  # headline = pehla successful connect
-        self.assertGreaterEqual(r.data["total_all_ips_ms"], r.duration_ms)
+        self.assertEqual(len(r.data["attempts"]), 1)                 # B5: pehli success ke baad ruk gaya
+        self.assertEqual(r.data["untried"], ["127.0.0.1", "127.0.0.1"])
+        self.assertEqual(r.data["attempts"][0]["ip"], "127.0.0.1")
+        self.assertGreaterEqual(r.duration_ms, r.data["attempts"][0]["ms"])   # wall time, connect se chhota nahi
+        self.assertLessEqual(abs(r.duration_ms - wall), 80)
+
+    def test_per_address_attempts_share_the_layer_budget(self):
+        # 4 addresses, har connect apna poora timeout khaata hai: bina deadline 4x timeout lagta.
+        def fake_connect(ip, port, timeout):
+            time.sleep(timeout)
+            return {"ip": ip, "ok": False, "ms": round(timeout * 1000, 2), "kind": "TIMEOUT", "message": "no reply"}
+
+        with mock.patch.object(tcp_layer, "connect_one", fake_connect):
+            t0 = time.perf_counter()
+            r = tcp_layer.run(parse_target("http://example.com:81"), 0.2,
+                              prior=[dns_with("192.0.2.1", "192.0.2.2", "192.0.2.3", "192.0.2.4")])
+            wall = (time.perf_counter() - t0) * 1000
+        self.assertFalse(r.ok)
+        self.assertEqual(r.error_kind, "TIMEOUT")
+        self.assertLess(wall, 450, f"TCP ne layer budget cross kiya: {wall:.0f} ms")
+        self.assertLessEqual(len(r.data["attempts"]), 2)
+        self.assertTrue(r.data["untried"], "budget khatam hone pe baaki IPs untried hone chahiye")
+        self.assertGreaterEqual(r.duration_ms, 190)
+        self.assertLessEqual(abs(r.duration_ms - wall), 80)
+
+    def test_one_dead_address_completes_near_the_budget_not_a_multiple_of_it(self):
+        # B5 acceptance: 4 addresses, pehla dead (poora timeout), doosra live -> ~1x timeout, 4x nahi.
+        calls = []
+
+        def fake_connect(ip, port, timeout):
+            calls.append(ip)
+            if ip == "192.0.2.1":
+                time.sleep(min(timeout, 0.2))
+                return {"ip": ip, "ok": False, "ms": 200.0, "kind": "TIMEOUT", "message": "no reply"}
+            return {"ip": ip, "ok": True, "ms": 1.0, "kind": None, "message": None}
+
+        with mock.patch.object(tcp_layer, "connect_one", fake_connect):
+            t0 = time.perf_counter()
+            r = tcp_layer.run(parse_target("http://example.com:443"), 0.5,
+                              prior=[dns_with("192.0.2.1", "127.0.0.1", "192.0.2.2", "192.0.2.3")])
+            wall = (time.perf_counter() - t0) * 1000
+        self.assertTrue(r.ok)
+        self.assertEqual(calls, ["192.0.2.1", "127.0.0.1"])   # success ke baad teesra/chauta try nahi
+        self.assertEqual(r.data["untried"], ["192.0.2.2", "192.0.2.3"])
+        self.assertLess(wall, 400, f"ek dead address ne timeout ko multiply kiya: {wall:.0f} ms")
+        self.assertLessEqual(abs(r.duration_ms - wall), 80)
 
     def test_no_dns_result(self):
         r = tcp_layer.run(parse_target("example.com"), 2, prior=[])

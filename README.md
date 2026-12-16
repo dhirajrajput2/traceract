@@ -31,14 +31,16 @@ trace <url> [-d] [--timeout SECONDS] [--no-anim] [--report FILE.json] [--md FILE
 
 | option | meaning |
 |---|---|
-| `url` | `https://example.com`, `example.com` (https assumed), `http://host:8080/path`, `https://[::1]:8443/` |
-| `--timeout` | per-layer timeout in seconds (default 5). Slow paths need `--timeout 20`. |
+| `url` | `https://example.com`, `example.com` (https assumed), `http://host:8080/path`, `https://[::1]:8443/`; a trailing DNS root dot is normalized (`www.python.org.` is `www.python.org`) |
+| `--timeout` | shared wall-clock budget per layer in seconds, `0 < t <= 300` (default 5). Everything a layer does shares it: DNS A/AAAA plus the NS walk, all TCP attempts, both TLS handshakes, every redirect hop. A full run is **not** strictly bounded to 4×: the budget is cooperative (not a watchdog), and name resolution (`getaddrinfo`) has no portable timeout in the stdlib. Slow paths need `--timeout 20`. |
 | `-d`, `--details` | show every field of every layer, not just the short summary |
 | `--no-anim` | no live animation (it is switched off by itself when output is a pipe or a file) |
 | `--report FILE` | full raw result as JSON |
 | `--md FILE` | readable markdown report (verdict, path, layers, evidence, hops, limits) |
 
-Exit code: `0` all layers ok, `1` a layer failed, `2` bad input.
+Exit code: `0` all layers ok, `1` a layer failed (or a `--report`/`--md` file could not be written),
+`2` bad input (bad URL or bad option). An unexpected internal error prints a one-line message instead of a
+traceback and exits `1`; set `TRACERACT_DEBUG=1` to see the traceback.
 
 ## What you get
 
@@ -193,7 +195,9 @@ A malformed file is reported by name and detection is skipped; it never crashes 
 
 ## Privacy
 
-- Cookie **values** are never stored, not in the JSON report and not in the markdown. Names and flags only.
+- Cookie **values** are never stored, not in the JSON report and not in the markdown. Names and flags only —
+  this also holds for malformed `Set-Cookie` headers where the value contains `;` or quotes, and for the obsolete
+  `Set-Cookie2` header.
 - Redirect URLs are kept as-is and can carry tokens in query strings. Review reports before sharing them.
 
 ## Limits
@@ -201,14 +205,24 @@ A malformed file is reported by name and detection is skipped; it never crashes 
 - HTTP/1.1 only; the request identifies itself as `traceract/0.1` and has no browser fingerprint, so a WAF may
   treat it differently from a browser.
 - Each redirect hop opens a new connection; hop timings include connect (and TLS) again.
+- A layer's displayed time is the time spent inside the layer after its setup. The first TLS context load
+  (CA-store) and DNS resolver construction happen before the timer starts, so they are not included. `--timeout`
+  is a cooperative per-layer budget shared by everything that layer does (A/AAAA plus the NS walk, every address
+  attempt, both TLS handshakes, every redirect hop). A whole run is not a hard 4 × timeout bound: a blocking
+  `getaddrinfo` (used for redirect hostnames) cannot be interrupted portably. TCP stops at the first address that
+  connects, so a host with one reachable address does not cost the timeout four times.
 - Only one IP is used for the TLS handshake and first HTTP hop (the first that connected).
 - Firewalls are inferred from TCP behaviour, never observed.
+- A redirect this tool cannot follow is a **failure**, not a pass: a `3xx` whose `Location` is missing, empty,
+  malformed (for example an out-of-range port or broken IPv6), or not `http`/`https` is reported as
+  `BAD_REDIRECT` with exit code `1`, together with the offending URL. The tool does not guess where the server
+  meant to send you.
 - No hop-by-hop path (traceroute needs raw sockets), no browser-side effects.
 
 ## Ethics
 
-Passive only: DNS lookups, one TCP connect per address, one TLS handshake (plus one verifying handshake), and plain
-`GET` requests. It sends no attack payloads and does not try to trigger a WAF. Tools that do (for example
+Passive only: DNS lookups, one TCP connect per address until one succeeds, one TLS handshake (plus one verifying
+handshake), and plain `GET` requests. It sends no attack payloads and does not try to trigger a WAF. Tools that do (for example
 `wafw00f`) are for sites you own or are authorised to test; do not point anything active at third parties.
 
 ## Tests
@@ -231,6 +245,7 @@ traceract/
   verdict.py       "where, why, how sure, what next"
   path.py          the PATH line
   report.py        markdown report
+  sanitize.py      control characters -> visible text (terminal/report boundary)
   render.py        the detailed terminal blocks (rich), used by --details
   ui.py            the default view: live packet animation + plain-English summary
   cli.py           arguments

@@ -13,66 +13,84 @@
 ## Stage 14 — Correctness hardening
 
 ### B2 — Trailing-dot hostnames (start first)
-- [ ] `parse_target` strips a single trailing dot from `host` (and any subdomain form) after `parts.hostname`.
-- [ ] `Target.original` still shows exactly what the user typed.
-- [ ] SNI and `Host` use the normalized host.
-- [ ] Tests: `https://www.python.org.`, `http://localhost.:PORT/`, IPv6 unaffected.
-- [ ] Manual check: `trace "https://www.python.org." --no-anim` matches `curl`.
-- [ ] Update status file.
+- [x] `parse_target` strips a single trailing dot from `host` (and any subdomain form) after `parts.hostname`.
+- [x] `Target.original` still shows exactly what the user typed.
+- [x] SNI and `Host` use the normalized host.
+- [x] Tests: `https://www.python.org.`, `http://localhost.:PORT/`, IPv6 unaffected.
+- [x] Manual check: `trace "https://www.python.org." --no-anim` matches `curl`.
+- [x] Update status file.
 
 ### B1 — Safe redirect parsing + `BAD_REDIRECT`
-- [ ] Move `urlsplit`/`.port`/`urljoin` inside the per-hop `try` in `http_layer.run`.
-- [ ] Add `BAD_REDIRECT` error kind; append the failed hop with the offending URL.
-- [ ] Add verdict + next step in `verdict.py`; add `BAD_REDIRECT` to `Coverage.KINDS`.
-- [ ] Tests: `Location` `http://example.com:99999/x`, `http://[::1`, and empty `Location` (see C2).
-- [ ] Confirm no traceback and exit code is the documented failure code.
-- [ ] Update status file.
+- [x] Move `urlsplit`/`.port`/`urljoin` inside the per-hop `try` in `http_layer.run`.
+- [x] Add `BAD_REDIRECT` error kind; append the failed hop with the offending URL.
+- [x] Add verdict + next step in `verdict.py`; add `BAD_REDIRECT` to `Coverage.KINDS`.
+- [x] Tests: `Location` `http://example.com:99999/x`, `http://[::1`, and empty `Location` (see C2).
+- [x] Confirm no traceback and exit code is the documented failure code.
+- [x] Update status file.
+
+### C2 (folded into B1)
+- [x] 3xx without usable `Location` / unsupported scheme is not “ALL GOOD”.
+- [x] Decision documented in `technical-audit.md` §C2, README “Limits”, status file.
+- [x] `300/304/305/306` reported as `UNFOLLOWED_REDIRECT` (medium), not followed.
+- [x] Tests cover `BAD_REDIRECT` and `UNFOLLOWED_REDIRECT` end to end.
 
 ### B3 — Cookie value redaction
-- [ ] Tokenize `Set-Cookie` with quoted-string awareness.
-- [ ] Redact the **entire** cookie-pair value, not just up to the first `;`.
-- [ ] Only expose known attributes (`Secure`, `HttpOnly`, `SameSite`, `Path`, `Domain`, `Max-Age`, `Expires`).
-- [ ] Tests: `sess="a; session=SECRET"`, `tok=a; session=SECRET`, duplicate `Set-Cookie`, empty value.
-- [ ] Assert `SECRET` absent from `cookies[*].raw`, `headers`, JSON, and Markdown.
-- [ ] Keep existing cookie tests green.
-- [ ] Update status file.
+- [x] Tokenize `Set-Cookie` with quoted-string awareness.
+- [x] Redact the **entire** cookie-pair value, not just up to the first `;`.
+- [x] Only expose known attributes (`Secure`, `HttpOnly`, `SameSite`, `Path`, `Domain`, `Max-Age`, `Expires`).
+- [x] Tests: `sess="a; session=SECRET"`, `tok=a; session=SECRET`, duplicate `Set-Cookie`, empty value.
+- [x] Assert `SECRET` absent from `cookies[*].raw`, `headers`, JSON, and Markdown.
+- [x] Keep existing cookie tests green.
+- [x] Update status file.
 
 ### B4 — Output sanitization
-- [ ] Add one `sanitize_text()` used by `render.py`, `ui.py`, and `report.py`.
-- [ ] Strip/replace C0 and C1 control characters except `\n`/`\t` (or render them visibly).
-- [ ] Cover headers, URLs, cookie names/flags, and verdict text.
-- [ ] Tests: `\x1b[2J` and OSC 8 in `Server`/`Location` absent from terminal and Markdown.
-- [ ] Confirm normal UTF-8 and Rich markup still render.
-- [ ] Update status file.
+- [x] Add one `sanitize_text()` used by `render.py`, `ui.py`, and `report.py`.
+- [x] Strip/replace C0 and C1 control characters except `\n`/`\t` (or render them visibly).
+- [x] Cover headers, URLs, cookie names/flags, and verdict text.
+- [x] Tests: `\x1b[2J` and OSC 8 in `Server`/`Location` absent from terminal and Markdown.
+- [x] Confirm normal UTF-8 and Rich markup still render.
+- [x] Update status file.
 
-### B5 — Layer durations + timeout semantics (partial)
-- [ ] Record each layer’s real `duration_ms` (DNS incl. NS walk, TLS incl. pass 2, HTTP incl. failed hop).
-- [ ] TCP stops after the first successful address (keep all attempts in `data`).
-- [ ] Bound the DNS NS walk by the remaining layer budget.
-- [ ] Tests: wall-time vs reported duration; 4-address host with one dead address finishes near budget.
-- [ ] Document remaining per-operation limits in README until Stage 16.
-- [ ] Update status file.
+### B5 — Layer durations + per-layer deadline
+- [x] Record each layer’s real `duration_ms` (DNS incl. NS walk, TLS incl. pass 2, HTTP incl. failed hop).
+- [x] TCP stops after the first successful address (`attempts` = tried, `untried` = the rest).
+- [x] Bound the DNS NS walk by the remaining layer budget.
+- [x] Tests: wall-time vs reported duration; 4-address host with one dead address finishes near budget.
+- [x] Document per-layer budget semantics and the JSON field changes in README; parallel DNS/TCP stays Stage 16.
+- [x] Update status file.
 
 ### B6 — CLI validation + guarded writes
-- [ ] `positive_timeout()` argparse type: finite, `0 < t <= 300`; clean `trace: error: …`.
-- [ ] `try/except OSError` around `--report` and `--md` writes; no traceback.
-- [ ] Top-level guard for unexpected exceptions printing a clean internal-error message.
-- [ ] Keep exit codes: `0` success, `1` traced failure, `2` bad input.
-- [ ] Tests (`tests/test_cli.py`): `--timeout -1/nan/0`, `--report <dir>`, `--md` unwritable.
-- [ ] Update status file.
+- [x] `positive_timeout()` argparse type: finite, `0 < t <= 300`; clean `trace: error: …`.
+- [x] `try/except OSError` around `--report` and `--md` writes; no traceback.
+- [x] Top-level guard for unexpected exceptions printing a clean internal-error message.
+- [x] Keep exit codes: `0` success, `1` traced failure, `2` bad input.
+- [x] Tests (`tests/test_cli.py`): `--timeout -1/nan/0`, `--report <dir>`, `--md` unwritable.
+- [x] Update status file.
+
+### Stage 14 remediation (independent review)
+- [x] F1: `Set-Cookie2` gets the same redaction as `Set-Cookie` (`_is_cookie_header`); end-to-end
+      stdout/JSON/markdown test with a distinctive token.
+- [x] F2: `_port_for()` separates `None` from `0` and rejects anything outside 1-65535; `BAD_REDIRECT`
+      tests for `:0`/`:00`, plus a verdict test proving no "ALL GOOD".
+- [x] F4: TLS `_handshake` and HTTP `_fetch` re-read the remaining deadline before connect, handshake and
+      request; delayed-connect + delayed-handshake/request regression tests.
+- [x] F7: internal-error and `TargetError` messages pass through `sanitize_text`; ESC/BEL/OSC stderr tests.
+- [x] Docs: record that `--timeout` was per operation before, is now one shared per-layer budget, is not
+      hard-bounded to 4x (`getaddrinfo`), and that TLS/DNS setup is outside `duration_ms`.
 
 ### Stage 14 close-out
-- [ ] All six fixes `COMPLETED` with regression tests.
-- [ ] Full suite passes; count and time recorded in the status file.
-- [ ] Audit acceptance criteria §G4 items 1–6 verified.
-- [ ] Wheel still contains all 10 signature YAMLs + `trace` entry point (if packaging touched).
-- [ ] README limits reconciled where Stage 14 changed behaviour.
+- [x] All six fixes `COMPLETED` with regression tests.
+- [x] Full suite passes; 277 tests, 27.851 s, recorded in the status file.
+- [x] Audit acceptance criteria §G4 items 1–6 verified (repro script in this session). Item 7: Windows suite
+      passed; POSIX and a wheel rebuild were not run here (packaging untouched, package-data test still green).
+- [x] README limits reconciled where Stage 14 changed behaviour (B1/B2/B3/B4/B5/B6).
+- [x] No commit/push yet; wait for explicit approval.
 
 ---
 
 ## Stage 15 — Accuracy and communication
 - [ ] C1: `--cafile`, CA-bundle fallback, chain display (3.13+), honest TLS headline.
-- [ ] C2: 3xx without usable `Location` / unsupported scheme is not “ALL GOOD”.
+- [x] C2: 3xx without usable `Location` / unsupported scheme is not “ALL GOOD”. (done in Stage 14 as part of B1)
 - [ ] C3: skipped-layer reason from layer data (IP target says “already an IP address”).
 - [ ] C4: `sni_sent` is `None` for IP literals; render “none (IP target)”.
 - [ ] C5: signature loader validates types/encoding and requires `regex` for `http.body`.

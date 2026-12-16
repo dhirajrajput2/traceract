@@ -245,7 +245,8 @@ class Coverage(unittest.TestCase):
                 "UNTRUSTED_ISSUER", "CERT_REVOKED", "HANDSHAKE_FAILED", "RESET", "TIMEOUT", "VERIFY_INCONCLUSIVE",
                 "NO_CONNECTION"],
         "http": ["HTTP_403", "HTTP_404", "HTTP_502", "HTTP_418", "TIMEOUT", "RESET", "EMPTY_RESPONSE",
-                 "BAD_RESPONSE", "REDIRECT_LOOP", "TOO_MANY_REDIRECTS", "DNS_FAIL", "REFUSED"],
+                 "BAD_RESPONSE", "REDIRECT_LOOP", "TOO_MANY_REDIRECTS", "DNS_FAIL", "REFUSED", "BAD_REDIRECT",
+                 "UNFOLLOWED_REDIRECT"],
     }
     NO_CHECKS_OK = {"NO_ADDRESS", "NO_CONNECTION"}
 
@@ -279,6 +280,73 @@ class CFHandler(Handler):
                                      ("X-Amz-Cf-Id", "xyz")])
         else:
             super().do_GET()
+
+
+class BadRedirectVerdictTests(unittest.TestCase):
+    """B1/C2: follow na hone wala redirect ek asli failure hai, "ALL GOOD" nahi.
+
+    Server-controlled Location kabhi crash nahi karna chahiye, aur user ko offending URL + next step milna chahiye.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        cls.srv = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        cls.srv.daemon_threads = True
+        threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
+        cls.port = cls.srv.server_address[1]
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.srv.shutdown(); cls.srv.server_close()
+
+    def verdict_for(self, path):
+        t = parse_target(f"http://127.0.0.1:{self.port}{path}")
+        prior = [LayerResult(layer="tcp", ok=True, data={"connected_ip": "127.0.0.1"})]
+        h = http_layer.run(t, 5, prior=prior)
+        results = [dns_ok(), tcp_ok(), res("tls", data={"skipped": True}), h]
+        return h, build_verdict(results, detect(results), t)
+
+    def assert_bad_redirect_verdict(self, path, offending):
+        h, v = self.verdict_for(path)
+        self.assertEqual(h.error_kind, "BAD_REDIRECT")
+        self.assertFalse(v.ok)
+        self.assertEqual(v.code, "BAD_REDIRECT")
+        self.assertEqual(v.failed_layer, "http")
+        self.assertIn("redirect", v.headline.lower())
+        self.assertNotIn("ALL GOOD", v.headline.upper())
+        self.assertIn(offending, v.why)                 # offending URL verdict mein dikhe
+        self.assertTrue(v.next_checks)                  # next step offer ho
+        self.assertEqual(v.confidence, "high")
+        return v
+
+    def test_bad_port_gets_a_verdict(self):
+        self.assert_bad_redirect_verdict("/r-badport", "example.com:99999")
+
+    def test_malformed_ipv6_gets_a_verdict(self):
+        self.assert_bad_redirect_verdict("/r-badipv6", "http://[::1")
+
+    def test_missing_location_gets_a_verdict(self):
+        self.assert_bad_redirect_verdict("/r-noloc", "/r-noloc")
+
+    def test_unsupported_scheme_gets_a_verdict(self):
+        self.assert_bad_redirect_verdict("/r-ftp", "ftp://example.com/file")
+
+    def test_next_step_mentions_location_header(self):
+        v = self.assert_bad_redirect_verdict("/r-badport", "example.com:99999")
+        joined = " ".join(v.next_checks).lower()
+        self.assertIn("location", joined)
+
+    def test_3xx_that_is_not_followed_gets_a_verdict(self):
+        # C2: 300/304 bhi "ALL GOOD" nahi ho sakte.
+        for path, status in (("/r-300", "300"), ("/r-304", "304")):
+            h, v = self.verdict_for(path)
+            self.assertEqual(h.error_kind, "UNFOLLOWED_REDIRECT", path)
+            self.assertFalse(v.ok, path)
+            self.assertEqual(v.code, "UNFOLLOWED_REDIRECT", path)
+            self.assertIn("redirect", v.headline.lower(), path)
+            self.assertIn(status, v.why, path)
+            self.assertEqual(v.confidence, "medium", path)
+            self.assertTrue(v.next_checks, path)
 
 
 class EndToEnd(unittest.TestCase):

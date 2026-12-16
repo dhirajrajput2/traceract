@@ -48,5 +48,45 @@ class ParseTargetTests(unittest.TestCase):
                     parse_target(bad)
 
 
+class TrailingDotTests(unittest.TestCase):
+    """B2: "www.python.org." DNS root label hai, wahi naam hai -- browser bhi normalize karta hai.
+
+    Pehle ye host SNI/Host header mein trailing dot ke saath jaata tha, aur OpenSSL use alag naam
+    maan kar jhoota HOSTNAME_MISMATCH deta tha. `original` user ka typed input hi rehna chahiye.
+    """
+
+    def test_https_trailing_dot_is_normalized(self):
+        t = parse_target("https://www.python.org.")
+        self.assertEqual((t.host, t.port), ("www.python.org", 443))
+        self.assertEqual(t.original, "https://www.python.org.")
+        self.assertEqual(t.url, "https://www.python.org:443/")
+
+    def test_trailing_dot_with_port_and_path(self):
+        t = parse_target("www.python.org.:8443/a?b=1")
+        self.assertEqual((t.host, t.port, t.path, t.query), ("www.python.org", 8443, "/a", "b=1"))
+
+    def test_localhost_trailing_dot(self):
+        self.assertEqual(parse_target("http://localhost.:8080/").host, "localhost")
+
+    def test_unicode_host_trailing_dot(self):
+        t = parse_target("https://bücher.de.")
+        self.assertEqual(t.host, "xn--bcher-kva.de")
+        self.assertEqual(t.unicode_host, "bücher.de")
+
+    def test_plain_ip_trailing_dot_becomes_an_ip(self):
+        t = parse_target("http://127.0.0.1.:8080/x")
+        self.assertEqual((t.host, t.host_is_ip, t.url), ("127.0.0.1", True, "http://127.0.0.1:8080/x"))
+
+    def test_ipv6_is_unaffected(self):
+        t = parse_target("https://[::1]:8443/")
+        self.assertEqual((t.host, t.host_is_ip), ("::1", True))
+
+    def test_a_bare_or_double_dot_is_still_a_clean_error(self):
+        for bad in ("https://.", "https://..", "https://a..", "https://a.b.."):
+            with self.subTest(bad=bad):
+                with self.assertRaises(TargetError):
+                    parse_target(bad)
+
+
 if __name__ == "__main__":
     unittest.main()

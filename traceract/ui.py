@@ -19,6 +19,7 @@ from rich.table import Table
 from rich.text import Text
 
 from .models import Evidence, LayerResult, Target
+from .sanitize import sanitize_text
 from .target import DEFAULT_PORTS
 
 LAYERS = ["dns", "tcp", "tls", "http"]
@@ -192,10 +193,10 @@ def in_front_rows(evidence: list[Evidence]) -> list[dict]:
             word = ROLE_WORDS.get(r, r)
             # kamzor role 'sure' nahi lagna chahiye: "CDN, web firewall (likely)"
             roles.append(word if RANK[role_conf[r]] >= top else f"{word} ({CONF_WORDS[role_conf[r]]})")
-        why = f"{best.signal} = {best.raw}"
+        why = sanitize_text(f"{best.signal} = {best.raw}")
         rows.append({
-            "component": comp,
-            "what": ", ".join(roles),
+            "component": sanitize_text(comp),
+            "what": sanitize_text(", ".join(roles)),
             "confidence": conf,
             "sure": CONF_WORDS[conf],
             "why": why if len(why) <= 58 else why[:55] + "...",
@@ -241,7 +242,7 @@ class LiveTrace:
 
     def _header(self, now: float) -> Text:
         elapsed = self.elapsed_ms()
-        return Text.assemble(("Tracing ", "bold"), (pretty_url(self.target), "bold cyan"),
+        return Text.assemble(("Tracing ", "bold"), (sanitize_text(pretty_url(self.target)), "bold cyan"),
                              (f"   {fmt_time(elapsed)}", "dim"))
 
     def _rows(self, now: float) -> Table:
@@ -259,12 +260,12 @@ class LiveTrace:
                 spin = SPINNER[int(now * 10) % len(SPINNER)]
                 grid.add_row(label, Text(f"{spin} ...", "bold yellow"),
                              Text(fmt_time((now - self.started[name]) * 1000), "yellow"),
-                             Text(doing_now(name, self.target), "yellow"))
+                             Text(sanitize_text(doing_now(name, self.target)), "yellow"))
             else:
                 r = self.results[name]
                 word, style = {"ok": ("OK", "bold green"), "skipped": ("SKIP", "dim"), "fail": ("FAIL", "bold red")}[st]
                 grid.add_row(label, Text(word, style), fmt_time(r.duration_ms),
-                             Text(explain_layer(r, self.target), "red" if st == "fail" else ""))
+                             Text(sanitize_text(explain_layer(r, self.target)), "red" if st == "fail" else ""))
         return grid
 
 
@@ -283,13 +284,14 @@ def render_in_front(console, evidence: list[Evidence], path_text: str | None, ht
             grid.add_column(no_wrap=True, overflow="ellipsis")
         for r in rows:
             mark = "*" if r["unverified"] else ""
-            grid.add_row(Text("  " + r["component"], style="bold"), r["what"],
-                         Text(r["sure"] + mark, style=CONF_STYLE[r["confidence"]]), Text(r["why"], style="dim"))
+            grid.add_row(Text("  " + sanitize_text(r["component"]), style="bold"), sanitize_text(r["what"]),
+                         Text(r["sure"] + mark, style=CONF_STYLE[r["confidence"]]),
+                         Text(sanitize_text(r["why"]), style="dim"))
         console.print(grid)
         if any(r["unverified"] for r in rows):
             console.print("  [dim]* found by a rule that has not been seen on a real site yet[/dim]")
     if path_text:
-        console.print(f"  [dim]path:[/dim] {escape(path_text)}")
+        console.print(f"  [dim]path:[/dim] {escape(sanitize_text(path_text))}")
     console.print()
 
 
@@ -302,23 +304,23 @@ def result_box(v, results: list[LayerResult], elapsed_ms: float | None = None) -
         final = ""
         if http and (http.data or {}).get("final_status"):
             h = http.data["hops"][-1]
-            final = f"  final answer: {h['status']} {h.get('reason') or ''}".rstrip()
+            final = sanitize_text(f"  final answer: {h['status']} {h.get('reason') or ''}").rstrip()
         lines.append(Text.assemble(("ALL GOOD", "bold green"), (f"{final}   (total {fmt_time(total)})", "")))
         border = "green"
     else:
         lines.append(Text.assemble(("BROKE AT ", "bold red"), ((v.failed_layer or "?").upper(), "bold red")))
-        lines.append(Text(v.headline, style="bold"))
+        lines.append(Text(sanitize_text(v.headline), style="bold"))
         sure = SURE_PHRASES.get(v.confidence or "", v.confidence or "?")
         lines.append(Text.assemble(("How sure about the cause: ", ""), (sure, CONF_STYLE.get(v.confidence or "", ""))))
         if v.why:
-            lines.append(Text.assemble(("Why: ", "bold"), first_sentence(v.why)))
+            lines.append(Text.assemble(("Why: ", "bold"), sanitize_text(first_sentence(v.why))))
         if v.next_checks:
             lines.append(Text("Check next:", style="bold"))
             for i, step in enumerate(v.next_checks[:3], 1):
-                lines.append(Text(f"  {i}. {step}"))
+                lines.append(Text(f"  {i}. {sanitize_text(step)}"))
             if len(v.next_checks) > 3:
                 lines.append(Text(f"  (+{len(v.next_checks) - 3} more with --details)", style="dim"))
         border = "red"
     for note in v.notes[:3]:
-        lines.append(Text.assemble(("Heads-up: ", "bold yellow"), note))
+        lines.append(Text.assemble(("Heads-up: ", "bold yellow"), sanitize_text(note)))
     return Panel(Group(*lines), title="RESULT", title_align="left", border_style=border, padding=(0, 1))

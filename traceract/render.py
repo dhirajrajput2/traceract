@@ -5,14 +5,16 @@ from rich.console import Console
 from rich.markup import escape
 
 from .models import LayerResult, Target
+from .sanitize import sanitize_text
 
 console = Console(highlight=False)
 
 
 def render_target(target: Target) -> None:
-    console.print(f"[bold]TARGET[/bold]  {escape(target.url)}")
+    console.print(f"[bold]TARGET[/bold]  {escape(sanitize_text(target.url))}")
     if target.unicode_host:
-        console.print(f"        host {escape(target.unicode_host)} -> punycode {escape(target.host)}")
+        console.print(f"        host {escape(sanitize_text(target.unicode_host))} -> "
+                      f"punycode {escape(sanitize_text(target.host))}")
     console.print()
 
 
@@ -122,10 +124,10 @@ def render_result(r: LayerResult) -> None:
     else:
         console.print(
             f"[bold red]FAIL[/bold red] [bold]{label:<5}[/bold] {r.duration_ms:>8.1f} ms  "
-            f"[red]{escape(r.error or 'unknown error')}[/red]"
+            f"[red]{escape(sanitize_text(r.error or 'unknown error'))}[/red]"
         )
     for line in _FORMATTERS.get(r.layer, _default_lines)(r):
-        console.print("           " + escape(line))
+        console.print("           " + escape(sanitize_text(line)))
     console.print()
 
 
@@ -146,19 +148,21 @@ def render_evidence(evidence, http_ran: bool = True) -> None:
     console.print("[bold]EVIDENCE[/bold]")
     for e in evidence:
         style = _CONF_STYLE.get(e.confidence, "")
-        console.print(f" [{style}]{e.confidence:<6}[/{style}] {escape(e.component):<11} {escape(e.role):<13} "
-                      f"{escape(e.layer):<5} {escape(e.signal)} = {escape(e.raw)}"
+        console.print(f" [{style}]{e.confidence:<6}[/{style}] {escape(sanitize_text(e.component)):<11} "
+                      f"{escape(sanitize_text(e.role)):<13} {escape(sanitize_text(e.layer)):<5} "
+                      f"{escape(sanitize_text(e.signal))} = {escape(sanitize_text(e.raw))}"
                       + (" [dim](rule not yet seen live)[/dim]" if e.seen == "docs" else ""))
         if e.confidence == "low" and e.note:
-            console.print(f"          [dim]guess only: {escape(e.note)}[/dim]")
+            console.print(f"          [dim]guess only: {escape(sanitize_text(e.note))}[/dim]")
     console.print()
     for s in summarize(evidence):
         style = _CONF_STYLE.get(s["confidence"], "")
         rc = s.get("role_confidence", {})
         roles = ", ".join(r + role_marker(rc[r], s["confidence"]) if r in rc else r for r in s["roles"])
-        console.print(f"[bold]DETECTED[/bold]  {escape(s['component'])}  "
+        console.print(f"[bold]DETECTED[/bold]  {escape(sanitize_text(s['component']))}  "
                       f"([{style}]{s['confidence']}[/{style}], {s['signals']} signal"
-                      f"{'s' if s['signals'] != 1 else ''}; roles: {escape(roles)}; ? = less sure than the rest)")
+                      f"{'s' if s['signals'] != 1 else ''}; roles: {escape(sanitize_text(roles))}; "
+                      "? = less sure than the rest)")
     console.print()
 
 
@@ -177,23 +181,23 @@ def render_verdict(v) -> None:
             cells.append(f"[dim]{name} not run[/dim]")
     console.print("[bold]VERDICT[/bold]   " + "   ".join(cells))
     colour = "green" if v.ok else "red"
-    console.print(f"  [bold {colour}]{escape(v.headline)}[/bold {colour}]" +
+    console.print(f"  [bold {colour}]{escape(sanitize_text(v.headline))}[/bold {colour}]" +
                   (f"   [{_CONF_STYLE.get(v.confidence, '')}]confidence: {v.confidence}[/{_CONF_STYLE.get(v.confidence, '')}]"
                    if v.confidence else ""))
     if v.why:
-        console.print(f"  {escape(v.why)}")
+        console.print(f"  {escape(sanitize_text(v.why, keep_newlines=True))}")
     for b in v.based_on:
-        console.print(f"  [dim]based on:[/dim] {escape(b)}")
+        console.print(f"  [dim]based on:[/dim] {escape(sanitize_text(b))}")
     for i, c in enumerate(v.next_checks, 1):
-        console.print(f"  [cyan]next {i}:[/cyan] {escape(c)}")
+        console.print(f"  [cyan]next {i}:[/cyan] {escape(sanitize_text(c))}")
     for n in v.notes:
-        console.print(f"  [yellow]note:[/yellow] {escape(n)}")
+        console.print(f"  [yellow]note:[/yellow] {escape(sanitize_text(n))}")
     console.print()
 
 
 def render_path(nodes) -> None:
     from .path import LEGEND, format_path
 
-    console.print("[bold]PATH[/bold]      " + escape(format_path(nodes)))
-    console.print(f"          [dim]{escape(LEGEND)}[/dim]")
+    console.print("[bold]PATH[/bold]      " + escape(sanitize_text(format_path(nodes))))
+    console.print(f"          [dim]{escape(sanitize_text(LEGEND))}[/dim]")
     console.print()

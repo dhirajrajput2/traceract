@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 
 from .models import Evidence, LayerResult, Target
 from .path import LEGEND, build_path, format_path
+from .sanitize import sanitize_text
 from .verdict import Verdict
 
 LIMITS = [
@@ -13,12 +14,15 @@ LIMITS = [
     "This tool speaks HTTP/1.1 only and identifies itself as `traceract/0.1`; browsers differ (HTTP/2/3, cookies, "
     "fingerprints) and may get different answers.",
     "Each redirect hop opens a new connection; hop timings include connect (and TLS) again.",
+    "Per-layer times are wall-clock inside the layer; `--timeout` is one cooperative budget per layer shared by all "
+    "its operations. The first TLS context load, DNS resolver construction and an uninterruptible `getaddrinfo` are "
+    "outside it, so a run is not strictly bounded to 4x the timeout.",
     "Browser-side effects (cache, HSTS preload, service workers, extensions) are outside what this tool can see.",
 ]
 
 
 def _cell(text) -> str:
-    return str(text).replace("|", "\\|").replace("\n", " ")
+    return sanitize_text(text, keep_newlines=True).replace("|", "\\|").replace("\n", " ")
 
 
 def _layer_detail(r: LayerResult) -> str:
@@ -45,22 +49,25 @@ def _layer_detail(r: LayerResult) -> str:
 def to_markdown(target: Target, results: list[LayerResult], evidence: list[Evidence], verdict: Verdict,
                 generated: str | None = None) -> str:
     when = generated or datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
-    out = [f"# traceract report: {target.scheme}://{target.host}:{target.port}{target.path}", "",
+    out = [f"# traceract report: {sanitize_text(f'{target.scheme}://{target.host}:{target.port}{target.path}')}", "",
            f"Generated {when}.", "", "## Verdict", ""]
     strip = "  ".join(f"{s['layer'].upper()} {s['state']}" + (f" ({s['code']})" if s["code"] else "")
                       for s in verdict.strip)
-    out += [f"`{strip}`", "",
-            f"**{verdict.headline}**" + (f" (confidence: {verdict.confidence})" if verdict.confidence else ""), ""]
+    out += [f"`{sanitize_text(strip)}`", "",
+            f"**{sanitize_text(verdict.headline)}**" +
+            (f" (confidence: {verdict.confidence})" if verdict.confidence else ""), ""]
     if verdict.why:
-        out += [verdict.why, ""]
+        out += [sanitize_text(verdict.why, keep_newlines=True), ""]
     if verdict.based_on:
-        out += ["Based on:"] + [f"- {b}" for b in verdict.based_on] + [""]
+        out += ["Based on:"] + [f"- {sanitize_text(b)}" for b in verdict.based_on] + [""]
     if verdict.next_checks:
-        out += ["Next checks:"] + [f"{i}. {c}" for i, c in enumerate(verdict.next_checks, 1)] + [""]
+        out += ["Next checks:"] + [f"{i}. {sanitize_text(c)}"
+                                   for i, c in enumerate(verdict.next_checks, 1)] + [""]
     if verdict.notes:
-        out += ["Notes:"] + [f"- {n}" for n in verdict.notes] + [""]
+        out += ["Notes:"] + [f"- {sanitize_text(n)}" for n in verdict.notes] + [""]
 
-    out += ["## Path", "", f"`{format_path(build_path(results, evidence))}`", "", f"_{LEGEND}_", "",
+    out += ["## Path", "", f"`{sanitize_text(format_path(build_path(results, evidence)))}`", "",
+            f"_{sanitize_text(LEGEND)}_", "",
             "## Layers", "", "| layer | result | time (ms) | details |", "|---|---|---|---|"]
     for r in results:
         out.append(f"| {r.layer} | {'ok' if r.ok else 'FAIL'} | {r.duration_ms:.1f} | {_cell(_layer_detail(r))} |")
@@ -83,17 +90,20 @@ def to_markdown(target: Target, results: list[LayerResult], evidence: list[Evide
         out += ["## HTTP hops", ""]
         for i, h in enumerate(http.data["hops"], 1):
             if "error" in h:
-                out.append(f"{i}. `{h['url']}`: FAILED {h['error']}: {h['message']}")
+                out.append(f"{i}. `{sanitize_text(h['url'])}`: FAILED {sanitize_text(h['error'])}: "
+                           f"{sanitize_text(h['message'])}")
                 continue
-            out.append(f"{i}. **{h['status']} {h.get('reason', '')}** `{h['url']}` (connect {h.get('connect_ms', '?')} ms, "
-                       f"ttfb {h.get('ttfb_ms', '?')} ms, via {h.get('ip', '?')})")
+            out.append(f"{i}. **{h['status']} {sanitize_text(h.get('reason', ''))}** "
+                       f"`{sanitize_text(h['url'])}` (connect {h.get('connect_ms', '?')} ms, "
+                       f"ttfb {h.get('ttfb_ms', '?')} ms, via {sanitize_text(h.get('ip', '?'))})")
             for k, v in h.get("headers", []):
                 if k.lower() in ("server", "via", "location", "content-type", "cf-ray", "x-cache", "x-served-by",
                                  "cf-cache-status", "x-amz-cf-pop", "alt-svc"):
-                    out.append(f"    - `{k}: {v[:120]}`")
+                    out.append(f"    - `{sanitize_text(k)}: {sanitize_text(v[:120])}`")
             if h.get("cookies"):
                 out.append("    - cookies: " + ", ".join(
-                    f"`{c['name']}`" + (f" ({','.join(c['flags'])})" if c["flags"] else "") for c in h["cookies"]))
+                    f"`{sanitize_text(c['name'])}`" +
+                    (f" ({sanitize_text(','.join(c['flags']))})" if c["flags"] else "") for c in h["cookies"]))
         out.append("")
 
     out += ["## Limits", ""] + [f"- {x}" for x in LIMITS] + ["",

@@ -86,6 +86,9 @@ class CookieHandler(Handler):
         if self.path == "/secret":
             self._send(200, b"<html>ok</html>", [("Content-Type", "text/html"), ("Server", "nginx"),
                                                  ("Set-Cookie", "sess=SECRETTOKEN123; HttpOnly; Secure")])
+        elif self.path == "/quoted-secret":
+            self._send(200, b"<html>ok</html>", [("Content-Type", "text/html"),
+                                                 ("Set-Cookie", 'sess="abc; session=SECRETTOKEN123"; Secure')])
         else:
             super().do_GET()
 
@@ -104,6 +107,12 @@ class ReportTests(unittest.TestCase):
                      "## HTTP hops", "## Limits", "never stored"):
             self.assertIn(part, md)
         self.assertIn("You -> DNS (cloudflare) -> Edge: cloudflare", md)
+
+    def test_layer_table_shows_the_reported_wall_duration(self):
+        # B5: markdown table wahi duration dikhata hai jo JSON/terminal dikhate hain (r.duration_ms).
+        results = [dns_ok(), tcp_ok(), tls_ok(), CLOUDFLARE[1]]
+        results[0].duration_ms = 1234.56
+        self.assertIn("| dns | ok | 1234.6 |", self.md(results))
 
     def test_failure_report_shows_guess_note_and_low_confidence(self):
         tcp = LayerResult(layer="tcp", ok=False, error="x", error_kind="TIMEOUT", data={
@@ -125,12 +134,12 @@ class ReportTests(unittest.TestCase):
         md = to_markdown(parse_target("https://a.com"), [dns_ok()], [], build_verdict([dns_ok()], [], None))
         self.assertIn("does not mean none exists", md)
 
-    def test_cookie_values_never_reach_markdown_or_json_end_to_end(self):
+    def _cookie_run(self, path):
         srv = ThreadingHTTPServer(("127.0.0.1", 0), CookieHandler)
         srv.daemon_threads = True
         threading.Thread(target=srv.serve_forever, daemon=True).start()
         try:
-            t = parse_target(f"http://127.0.0.1:{srv.server_address[1]}/secret")
+            t = parse_target(f"http://127.0.0.1:{srv.server_address[1]}{path}")
             prior = [LayerResult(layer="tcp", ok=True, data={"connected_ip": "127.0.0.1"})]
             h = http_layer.run(t, 5, prior=prior)
         finally:
@@ -141,11 +150,22 @@ class ReportTests(unittest.TestCase):
         md = to_markdown(t, results, ev, v)
         as_json = json.dumps({"results": [asdict(r) for r in results], "evidence": [asdict(e) for e in ev],
                               "verdict": asdict(v)})
+        return h, md, as_json
+
+    def test_cookie_values_never_reach_markdown_or_json_end_to_end(self):
+        h, md, as_json = self._cookie_run("/secret")
         self.assertTrue(h.ok)
         self.assertNotIn("SECRETTOKEN123", md)
         self.assertNotIn("SECRETTOKEN123", as_json)
         self.assertIn("sess", md)                 # naam dikhta hai, value nahi
         self.assertIn("(httponly,secure)", md)
+
+    def test_quoted_semicolon_cookie_value_never_reaches_markdown_or_json(self):
+        h, md, as_json = self._cookie_run("/quoted-secret")
+        self.assertTrue(h.ok)
+        self.assertNotIn("SECRETTOKEN123", md)
+        self.assertNotIn("SECRETTOKEN123", as_json)
+        self.assertIn("sess", md)
 
 
 if __name__ == "__main__":

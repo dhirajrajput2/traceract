@@ -64,11 +64,23 @@ def run(target: Target, timeout: float = 5.0, prior: list[LayerResult] | None = 
                            error_kind="NO_ADDRESS")
 
     started = time.perf_counter()
-    attempts = [connect_one(ip, target.port, timeout) for ip in ips]  # v1: sequential, saare IPs
-    total = _ms(started)   # sab IPs ka total: data mein rakhte hain
-    first_ok = next((i for i, a in enumerate(attempts) if a["ok"]), None)
-    # Headline: pehle successful connect tak ka time (client yahi wait karta hai). Sab IPs ka total misleading tha.
-    until_first_ok = round(sum(a["ms"] for a in attempts[: first_ok + 1]), 2) if first_ok is not None else total
+    # Timeout 0/negative sirf direct API callers de sakte hain (CLI mana karta hai); crash ke bajaye
+    # ek chhota sa budget de do taaki pehla attempt ho sake.
+    deadline = started + max(timeout, 0.001)   # poore layer ka budget, har address ka alag nahi
+    attempts: list[dict] = []
+    untried: list[str] = []
+    for idx, ip in enumerate(ips):
+        budget = deadline - time.perf_counter()
+        if budget <= 0:
+            untried = ips[idx:]
+            break
+        attempts.append(connect_one(ip, target.port, budget))
+        if attempts[-1]["ok"]:
+            # Ek address connect ho gaya: browser bhi ab yahin rukta hai. Baaki IPs try karke
+            # `--timeout` ko kai guna lamba karna galat tha.
+            untried = ips[idx + 1:]
+            break
+    total = _ms(started)   # layer ka asli wall time (jo bhi try hua, sab milaake)
 
     connected = [a for a in attempts if a["ok"]]
     warnings = []
@@ -79,13 +91,13 @@ def run(target: Target, timeout: float = 5.0, prior: list[LayerResult] | None = 
     data = {
         "port": target.port,
         "attempts": attempts,
+        "untried": untried,
         "connected_ip": connected[0]["ip"] if connected else None,
         "connect_ms": connected[0]["ms"] if connected else None,
-        "total_all_ips_ms": total,
         "warnings": warnings,
     }
     if connected:
-        return LayerResult(layer=LAYER, ok=True, duration_ms=until_first_ok, data=data)
+        return LayerResult(layer=LAYER, ok=True, duration_ms=total, data=data)
 
     kinds = {a["kind"] for a in attempts}
     kind = kinds.pop() if len(kinds) == 1 else "MIXED"

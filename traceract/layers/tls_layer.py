@@ -129,13 +129,27 @@ def classify_exc(exc: BaseException) -> tuple[str, str]:
     return "ERROR", f"{type(exc).__name__}: {exc}"
 
 
-def _handshake(ip: str, port: int, host: str, host_is_ip: bool, ctx: ssl.SSLContext, timeout: float):
-    """TCP connect + TLS handshake. (ssl_socket, handshake_ms) ya exception."""
+def _set_budget(sock: socket.socket, deadline: float) -> None:
+    """Socket ko sirf layer deadline ka bacha hua time do. Budget khatam = timeout (hang nahi)."""
+    left = deadline - time.perf_counter()
+    if left <= 0:
+        raise socket.timeout("the layer time budget ran out")
+    sock.settimeout(left)
+
+
+def _handshake(ip: str, port: int, host: str, host_is_ip: bool, ctx: ssl.SSLContext, deadline: float):
+    """TCP connect + TLS handshake. (ssl_socket, handshake_ms) ya exception.
+
+    `deadline` absolute `perf_counter` value hai. Connect aur handshake do alag blocking operations
+    hain: dono ko poora timeout dena layer budget ko ~2x tod deta tha. Isliye dono se pehle budget
+    dobara napa jaata hai.
+    """
     family = socket.AF_INET6 if ":" in ip else socket.AF_INET
     raw = socket.socket(family, socket.SOCK_STREAM)
-    raw.settimeout(timeout)
     try:
+        _set_budget(raw, deadline)
         raw.connect((ip, port))
+        _set_budget(raw, deadline)          # connect ke baad: handshake ko sirf bacha hua time
         # SNI: IP literal pe SNI nahi bhejte (standard nahi hai), hostname pe bhejte hain.
         tls = ctx.wrap_socket(raw, server_hostname=host, do_handshake_on_connect=False)
     except BaseException:
@@ -168,8 +182,9 @@ def run(target: Target, timeout: float = 5.0, prior: list[LayerResult] | None = 
     loose.verify_mode = ssl.CERT_NONE
     loose.set_alpn_protocols(["h2", "http/1.1"])
     started = time.perf_counter()
+    deadline = started + timeout          # dono handshakes isi ek layer budget mein
     try:
-        tls, hs_ms = _handshake(ip, target.port, target.host, target.host_is_ip, loose, timeout)
+        tls, hs_ms = _handshake(ip, target.port, target.host, target.host_is_ip, loose, deadline)
     except Exception as exc:
         kind, message = classify_exc(exc)
         return LayerResult(layer=LAYER, ok=False, duration_ms=_ms(started), data={"ip": ip},
@@ -196,16 +211,20 @@ def run(target: Target, timeout: float = 5.0, prior: list[LayerResult] | None = 
     strict = ssl.create_default_context(cafile=cafile) if cafile else ssl.create_default_context()
     last_kind, last_message = "ERROR", ""
     for _attempt in range(2):
+        if deadline - time.perf_counter() <= 0:
+            last_kind = "TIMEOUT"
+            last_message = "the layer time budget ran out before the verification handshake"
+            break
         try:
-            tls2, _ = _handshake(ip, target.port, target.host, target.host_is_ip, strict, timeout)
+            tls2, _ = _handshake(ip, target.port, target.host, target.host_is_ip, strict, deadline)
             tls2.close()
             data["verified"] = True
-            return LayerResult(layer=LAYER, ok=True, duration_ms=hs_ms, data=data)
+            return LayerResult(layer=LAYER, ok=True, duration_ms=_ms(started), data=data)
         except ssl.SSLCertVerificationError as exc:      # asli cert verdict: retry ka matlab nahi
             kind, message = classify_exc(exc)
             data["verified"] = False
             data["verify_error"] = {"kind": kind, "message": message}
-            return LayerResult(layer=LAYER, ok=False, duration_ms=hs_ms, data=data,
+            return LayerResult(layer=LAYER, ok=False, duration_ms=_ms(started), data=data,
                                error=f"{kind}: {message}", error_kind=kind)
         except Exception as exc:                          # network/handshake problem: ek baar aur try
             last_kind, last_message = classify_exc(exc)
@@ -214,5 +233,5 @@ def run(target: Target, timeout: float = 5.0, prior: list[LayerResult] | None = 
                f"({last_kind}: network problem, not a certificate verdict)")
     data["verified"] = None
     data["verify_error"] = {"kind": "VERIFY_INCONCLUSIVE", "message": message}
-    return LayerResult(layer=LAYER, ok=False, duration_ms=hs_ms, data=data,
+    return LayerResult(layer=LAYER, ok=False, duration_ms=_ms(started), data=data,
                        error=f"VERIFY_INCONCLUSIVE: {message}", error_kind="VERIFY_INCONCLUSIVE")

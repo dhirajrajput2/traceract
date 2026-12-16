@@ -460,6 +460,34 @@ def _http(r: LayerResult, ev: list[Evidence], host: str) -> _Finding:
                         + (_CF_LOOP_WHY if "cloudflare" in edges else ""),
                         "high", _edge_cites(ev, ["cloudflare"]) if "cloudflare" in edges else [],
                         (_CF_LOOP_CHECKS if "cloudflare" in edges else []) + ["Look at the hop list above for the pattern"])
+    if k == "BAD_REDIRECT":
+        hops = (r.data or {}).get("hops") or []
+        bad_hop = next((h for h in reversed(hops) if h.get("error") == "BAD_REDIRECT"), None) or {}
+        bad = bad_hop.get("url")
+        detail = bad_hop.get("message") or (r.error or "")
+        stopped = f"The redirect chain stopped at {bad}." if bad else "The redirect chain stopped."
+        return _Finding(
+            "Redirect cannot be followed",
+            f"{stopped} {detail}. A server or a proxy on the path sent a `Location` this tool cannot follow: "
+            "missing, malformed, or not http/https. Browsers may follow or silently repair it, which hides "
+            "the problem at the server." + edge_txt,
+            "high", [],
+            ["Fix the redirect target (`Location` header) at the origin or the edge",
+             "Compare with curl.exe -v: it shows the raw `Location` header",
+             "If a CDN/WAF is in front, check its redirect rules as well"])
+    if k == "UNFOLLOWED_REDIRECT":
+        hop = _last_hop(r)
+        code_txt = f"{hop['status']} {hop.get('reason', '')}".strip() if hop else "3xx"
+        return _Finding(
+            "Server sent a redirect that is not followed",
+            f"The final response was {code_txt}. This tool only follows 301/302/303/307/308 with a usable "
+            "`Location`; 300/304/305/306 are left alone because there is no address to move to (304 also means "
+            "no body was sent). A 304 here is odd, because the request has no conditional headers: a cache or "
+            "proxy in front may be answering for the origin.",
+            "medium", [],
+            ["Repeat with curl.exe -v: it also sends no conditional headers",
+             "If a cache/CDN is in front, check its caching rules",
+             "Open the URL in a browser to see what the server really returns"])
     if k == "DNS_FAIL":
         return _Finding("A redirect points to a name that does not resolve", r.error or "", "high", [],
                         ["Fix the redirect target"])

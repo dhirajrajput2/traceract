@@ -34,20 +34,99 @@ def _ms(start: float) -> float:
     return round((time.perf_counter() - start) * 1000, 2)
 
 
+def _budget(deadline: float) -> float:
+    """Layer deadline se bacha hua time (seconds). Khatam ho gaya to timeout raise karo.
+
+    Har blocking step (connect, TLS wrap, request/read) se pehle ye dobara call hota hai: ek hi
+    step ko poora `--timeout` dena deadline ko 2x tod deta hai.
+    """
+    left = deadline - time.perf_counter()
+    if left <= 0:
+        raise socket.timeout("the per-layer time budget ran out")
+    return left
+
+
+# Set-Cookie attributes jinke naam/flags safe hain. Unknown attributes ko safe_raw mein nahi lete:
+# malformed header ka `; session=SECRET` hissa attribute jaisa dikhta hai, par asal mein value hota hai.
+_SAFE_COOKIE_ATTRS = {"secure", "httponly", "samesite", "path", "domain", "max-age", "expires"}
+_SAMESITE_VALUES = {"lax", "strict", "none"}
+
+# RFC 2965 ka purana `Set-Cookie2` bhi ek cookie header hai (value + attributes). Iski value ko bhi
+# Set-Cookie jaisa hi redact karte hain -- warna purana server session token JSON report mein bhej deta hai.
+_COOKIE_HEADERS = {"set-cookie", "set-cookie2"}
+
+
+def _is_cookie_header(name: str) -> bool:
+    """Header cookie header hai? (aage-peeche ki whitespace ignore karke, case-insensitive)"""
+    return (name or "").strip().lower() in _COOKIE_HEADERS
+
+
+def _cookie_segments(raw: str) -> list[str]:
+    """Set-Cookie ko `;` pe todo, par quoted value ke andar wale `;` ko chhodo.
+
+    RFC 6265 kehta hai value mein `;` nahi hota, lekin asli servers bhejte hain (`sess="a; b"`).
+    Quote ke andar backslash escape bhi honour karte hain. Agar quote band hi nahi hua to poora
+    baaki hissa value maana jata hai -- safe side, kuch bhi attribute ban ke leak na ho.
+    """
+    parts: list[str] = []
+    buf: list[str] = []
+    quoted = False
+    escaped = False
+    for ch in raw:
+        if escaped:
+            buf.append(ch)
+            escaped = False
+        elif quoted and ch == "\\":
+            buf.append(ch)
+            escaped = True
+        elif ch == '"':
+            buf.append(ch)
+            quoted = not quoted
+        elif ch == ";" and not quoted:
+            parts.append("".join(buf))
+            buf = []
+        else:
+            buf.append(ch)
+    parts.append("".join(buf))
+    return parts
+
+
 def parse_set_cookie(raw: str) -> dict:
-    parts = [p.strip() for p in raw.split(";")]
-    name, _, value = parts[0].partition("=")
-    # Cookie ki VALUE kabhi save nahi karte: session token ho sakta hai, aur --report share hoti hai.
-    # Detection ko sirf naam aur flags chahiye.
-    safe_raw = "; ".join([f"{name}=<{len(value)} chars hidden>"] + parts[1:])
-    flags, samesite = [], None
-    for p in parts[1:]:
-        key, _, val = p.partition("=")
-        key = key.strip().lower()
-        if key == "samesite":
-            samesite = val.strip()
-        elif key in ("secure", "httponly"):
-            flags.append(key)
+    parts = _cookie_segments(raw)
+    head = parts[0].strip()
+    if "=" in head:
+        name, _, value = head.partition("=")
+        name = name.strip()
+        safe_head = f"{name}=<{len(value)} chars hidden>"
+    else:
+        # `= ` hi nahi: value nahi hai, isliye jhoothi "0 chars hidden" line bhi nahi.
+        name = head
+        safe_head = name
+
+    flags: list[str] = []
+    samesite = None
+    safe_attrs: list[str] = []
+    for part in parts[1:]:
+        key, sep, val = part.strip().partition("=")
+        key_l = key.strip().lower()
+        if key_l not in _SAFE_COOKIE_ATTRS:
+            continue                                  # unknown -> drop, kabhi echo nahi
+        val = val.strip()
+        if key_l == "samesite":
+            if val.lower() in _SAMESITE_VALUES:
+                samesite = val
+                safe_attrs.append(f"SameSite={val}")
+            else:
+                safe_attrs.append("SameSite")
+        elif key_l in ("secure", "httponly"):
+            flags.append(key_l)
+            safe_attrs.append("Secure" if key_l == "secure" else "HttpOnly")
+        elif sep:
+            safe_attrs.append(f"{key.strip()}={val}")
+        else:
+            safe_attrs.append(key.strip())
+
+    safe_raw = "; ".join([safe_head] + safe_attrs)
     return {"name": name, "flags": flags, "samesite": samesite, "raw": safe_raw, "_orig": raw}
 
 
@@ -58,16 +137,18 @@ def _snippet(body: bytes, content_type: str | None) -> str | None:
     return body.decode("utf-8", errors="replace")
 
 
-def _fetch(url: str, pinned_ip: str | None, timeout: float, ctx: ssl.SSLContext | None) -> dict:
+def _fetch(url: str, pinned_ip: str | None, deadline: float, ctx: ssl.SSLContext | None) -> dict:
+    """Ek hop. `deadline` absolute hai: connect, TLS wrap aur request sab ko sirf bacha hua time milta hai."""
     u = urlsplit(url)
     https = u.scheme == "https"
     host = u.hostname
-    port = u.port or (443 if https else 80)
+    port = _port_for(u, (u.scheme or "").lower())
     path = (u.path or "/") + (f"?{u.query}" if u.query else "")
 
     t0 = time.perf_counter()
-    raw = socket.create_connection((pinned_ip or host, port), timeout=timeout)
+    raw = socket.create_connection((pinned_ip or host, port), timeout=_budget(deadline))
     try:
+        raw.settimeout(_budget(deadline))          # connect ke baad: sirf bacha hua time
         sock = ctx.wrap_socket(raw, server_hostname=host) if https else raw
     except BaseException:
         raw.close()
@@ -75,20 +156,26 @@ def _fetch(url: str, pinned_ip: str | None, timeout: float, ctx: ssl.SSLContext 
     connect_ms = _ms(t0)
     peer = sock.getpeername()[0]
 
-    conn = (http.client.HTTPSConnection(host, port, timeout=timeout) if https
-            else http.client.HTTPConnection(host, port, timeout=timeout))
+    try:
+        conn = (http.client.HTTPSConnection(host, port, timeout=_budget(deadline)) if https
+                else http.client.HTTPConnection(host, port, timeout=_budget(deadline)))
+    except BaseException:
+        sock.close()
+        raise
     conn.sock = sock  # apna socket do: connect ki jagah (pinned IP + verified TLS)
     try:
+        sock.settimeout(_budget(deadline))         # request + response ke liye sirf bacha hua time
         t1 = time.perf_counter()
         conn.request("GET", path, headers={"User-Agent": USER_AGENT, "Accept": "*/*",
                                            "Accept-Encoding": "identity", "Connection": "close"})
         resp = conn.getresponse()
         ttfb_ms = _ms(t1)
         raw_headers = resp.getheaders()
-        cookies = [parse_set_cookie(v) for k, v in raw_headers if k.lower() == "set-cookie"]
-        # Set-Cookie ki VALUE headers list mein bhi nahi rakhte (session token leak ho sakta hai, report share hoti hai)
+        cookies = [parse_set_cookie(v) for k, v in raw_headers if _is_cookie_header(k)]
+        # Cookie header ki VALUE headers list mein bhi nahi rakhte (session token leak ho sakta hai, report share hoti hai).
+        # Set-Cookie2 bhi wahi treatment paata hai (purana RFC 2965 server).
         safe_by_raw = {c["_orig"]: c["raw"] for c in cookies}
-        headers = [[k, safe_by_raw.get(v, v) if k.lower() == "set-cookie" else v] for k, v in raw_headers]
+        headers = [[k, safe_by_raw.get(v, v) if _is_cookie_header(k) else v] for k, v in raw_headers]
         try:
             body = resp.read(SNIPPET_BYTES)
         except Exception:
@@ -123,6 +210,48 @@ def classify_hop_error(exc: BaseException, host: str | None) -> tuple[str, str]:
     return tcp_layer.classify(exc)
 
 
+class _BadRedirect(ValueError):
+    """URL parse/validation failure. Caller isse BAD_REDIRECT layer failure banata hai, traceback nahi."""
+
+
+def _port_for(u, scheme: str) -> int:
+    """URL ka port, `None` (likha hi nahi) aur `0` (invalid) ko alag rakh ke.
+
+    `u.port or default` likhna galat tha: `urlsplit` port `0`/`00` ko accept karta hai (sirf >65535
+    ValueError deta hai), aur `0` falsy hone se redirect chupchap default port pe "repair" ho jaata --
+    yaani ek follow-na-ho-sakne wala redirect ALL GOOD ban sakta tha. Ab 1-65535 ke bahar har port
+    `_BadRedirect` hai.
+    """
+    raw = u.port                             # out-of-range (>65535) pe urlsplit ValueError deta hai
+    port = (443 if scheme == "https" else 80) if raw is None else raw
+    if not 1 <= port <= 65535:
+        raise _BadRedirect(f"invalid port {port} (must be between 1 and 65535)")
+    return port
+
+
+def _parse_hop_url(url: str) -> tuple[str, str, str, int]:
+    """URL ko validate karke (scheme, host, port, https) do.
+
+    `urlsplit(...).port` out-of-range port pe ValueError deta hai aur malformed IPv6 pe urlsplit khud
+    ValueError deta hai. Ye saare errors caller ke liye `_BadRedirect` hain: server-controlled Location
+    kabhi CLI crash nahi kar sakta.
+    """
+    try:
+        u = urlsplit(url)
+        scheme = (u.scheme or "").lower()
+        if scheme not in ("http", "https"):
+            raise _BadRedirect(f"unsupported URL scheme {u.scheme!r} (only http and https can be traced)")
+        host = u.hostname
+        if not host:
+            raise _BadRedirect("URL has no host")
+        port = _port_for(u, scheme)
+    except _BadRedirect:
+        raise
+    except ValueError as exc:
+        raise _BadRedirect(f"invalid URL ({exc})") from exc
+    return scheme, host, port, scheme == "https"
+
+
 def run(target: Target, timeout: float = 5.0, prior: list[LayerResult] | None = None,
         cafile: str | None = None, max_redirects: int = 10) -> LayerResult:
     tcp = next((r for r in (prior or []) if r.layer == "tcp"), None)
@@ -135,45 +264,72 @@ def run(target: Target, timeout: float = 5.0, prior: list[LayerResult] | None = 
     warnings: list[str] = []
     seen = {urldefrag(url)[0]}
     started = time.perf_counter()
+    deadline = started + timeout          # poora redirect chain isi budget mein
 
     def finish(ok: bool, kind: str | None, message: str | None) -> LayerResult:
-        final = hops[-1] if hops and "status" in hops[-1] else None
+        final = next((h for h in reversed(hops) if "status" in h), None)
         data = {"hops": hops, "redirect_count": max(0, len([h for h in hops if h.get("status") in REDIRECT_CODES])),
                 "final_url": final["url"] if final else None,
                 "final_status": final["status"] if final else None, "warnings": warnings}
-        total = round(sum(h.get("total_ms", 0.0) for h in hops), 2)
-        return LayerResult(layer=LAYER, ok=ok, duration_ms=total or _ms(started), data=data,
+        return LayerResult(layer=LAYER, ok=ok, duration_ms=_ms(started), data=data,
                            error=f"{kind}: {message}" if kind else None, error_kind=kind)
 
+    def bad_redirect(url: str, message: str, context: str | None = None) -> LayerResult:
+        """Follow na ho sakne wala redirect: failed hop + normal LayerResult (koi exception nahi)."""
+        hops.append({"url": url, "error": "BAD_REDIRECT", "message": message})
+        detail = f"{message} (hop {len(hops)}: {url})"
+        if context:
+            detail += f" [redirected from {context}]"
+        return finish(False, "BAD_REDIRECT", detail)
+
     for _ in range(max_redirects + 1):
-        u = urlsplit(url)
-        host = u.hostname
-        https = u.scheme == "https"
-        port = u.port or (443 if https else 80)
+        try:
+            scheme, host, port, https = _parse_hop_url(url)
+        except _BadRedirect as exc:
+            return bad_redirect(url, f"cannot follow this redirect target: {exc}")
+
         if https and ctx is None:
             ctx = ssl.create_default_context(cafile=cafile) if cafile else ssl.create_default_context()
-        pinned = first_ip if (u.scheme, (host or "").lower(), port) == origin else None
+        pinned = first_ip if (scheme, (host or "").lower(), port) == origin else None
+        budget = deadline - time.perf_counter()
+        if budget <= 0:
+            message = "the per-layer time budget ran out before this redirect hop"
+            hops.append({"url": url, "error": "TIMEOUT", "message": message})
+            return finish(False, "TIMEOUT", f"{message} (hop {len(hops)}: {url})")
+        hop_start = time.perf_counter()
         try:
-            hop = _fetch(url, pinned, timeout, ctx)
+            hop = _fetch(url, pinned, deadline, ctx)
         except Exception as exc:
             kind, message = classify_hop_error(exc, host)
-            hops.append({"url": url, "error": kind, "message": message})
+            hops.append({"url": url, "error": kind, "message": message, "total_ms": _ms(hop_start)})
             return finish(False, kind, f"{message} (hop {len(hops)}: {url})")
         hops.append(hop)
 
         loc = hop["location"]
-        if hop["status"] in REDIRECT_CODES and loc:
-            nxt = urldefrag(urljoin(url, loc))[0]
-            if urlsplit(nxt).scheme not in ("http", "https"):
-                warnings.append(f"redirect to unsupported scheme, stopped: {nxt}")
-                break
-            if u.scheme == "https" and urlsplit(nxt).scheme == "http":
+        if hop["status"] in REDIRECT_CODES:
+            loc = (loc or "").strip()
+            if not loc:
+                return bad_redirect(
+                    hop["url"], f"{hop['status']} redirect without a usable Location header")
+            nxt = loc
+            try:
+                nxt = urldefrag(urljoin(url, loc))[0]
+                _parse_hop_url(nxt)
+            except (_BadRedirect, ValueError) as exc:
+                return bad_redirect(nxt, f"redirect target is not a usable http(s) URL: {exc}", context=url)
+            if scheme == "https" and urlsplit(nxt).scheme == "http":
                 warnings.append(f"HTTPS -> HTTP downgrade redirect: {url} -> {nxt}")
             if nxt in seen:
                 return finish(False, "REDIRECT_LOOP", f"redirects back to an earlier URL: {nxt}")
             seen.add(nxt)
             url = nxt
             continue
+        if 300 <= hop["status"] < 400:
+            # C2: 300/304/305/306 ko tool follow nahi karta, par "ALL GOOD" kehna jhooth hoga.
+            message = (f"{hop['status']} {hop.get('reason') or ''}".strip() +
+                       " is a redirect this tool does not follow, so there is nothing to trace past it")
+            hops.append({"url": hop["url"], "error": "UNFOLLOWED_REDIRECT", "message": message})
+            return finish(False, "UNFOLLOWED_REDIRECT", f"{message} (hop {len(hops)}: {hop['url']})")
         break
     else:
         return finish(False, "TOO_MANY_REDIRECTS", f"more than {max_redirects} redirects")

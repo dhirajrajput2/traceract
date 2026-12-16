@@ -40,6 +40,13 @@ def parse_target(raw: str) -> Target:
     host = parts.hostname  # lowercase + IPv6 ke [] hata ke deta hai
     if not host:
         raise TargetError("no host found in URL")
+    # RFC 1034 root label: "www.example.com." wahi naam hai jo "www.example.com" hai. Browser ise
+    # normalize karte hain, par OpenSSL SNI/Host header ke liye alag naam hai -> jhoota HOSTNAME_MISMATCH.
+    # Sirf EK trailing dot hatao: "a.." invalid hai (empty label), usko normalize karke accept nahi karte.
+    if host.endswith("."):
+        host = host[:-1]
+        if not host or host.endswith("."):
+            raise TargetError(f"invalid hostname {host + '.'!r}: empty label")
 
     if port is None:
         port = DEFAULT_PORTS[scheme]

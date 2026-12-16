@@ -145,6 +145,9 @@ and must be preserved.
 Stage 14 is defined as B1–B6. Each finding below includes reproduction evidence, impact, fix, affected
 files, and acceptance criteria. All six are **NOT STARTED**.
 
+> **Status note (2026-12-15):** live state lives in [`stage-14-status.md`](stage-14-status.md). B1, B3 and
+> B4 are `COMPLETED` there; the text below is the original audit record and is not rewritten.
+
 ### B1. A remote `Location` header can crash the CLI with a traceback — Critical
 
 **Status:** Confirmed. A server (or an intercepted response) can terminate the tool instead of producing a
@@ -337,6 +340,21 @@ pass 2 in TLS duration. Until then, document "per operation, not per layer" and 
 3. DNS NS lookups are bounded by the remaining layer budget.
 4. UI/JSON/Markdown show the same timing semantics.
 
+> **Resolved in Stage 14 (2026-12-15).** Implementation and evidence in
+> [`stage-14-status.md`](stage-14-status.md#b5--real-layer-durations--per-layer-deadline):
+> - Every layer now derives one `deadline = start + timeout`; each DNS query, TCP connect, TLS handshake,
+>   verify retry and HTTP hop gets only the remaining budget. Durations are `perf_counter` wall times.
+> - DNS includes the NS walk; TCP stops at the first successful address (`untried` lists the rest);
+>   TLS includes pass 1 + pass 2; HTTP includes a failed redirect hop (`total_ms` on the hop).
+> - `--timeout` is now one shared budget per layer; before this stage it was per operation (per DNS query/NS
+>   label, per TCP address, per TLS handshake, per HTTP hop) even though the README called it per-layer. A full
+>   run is not strictly capped at 4×: redirect-host `getaddrinfo` has no portable stdlib timeout, and setup
+>   (TLS context, DNS resolver) runs outside the timer. JSON changes: DNS `resolve_ms` added, TCP `untried`
+>   added and `total_all_ips_ms` removed, HTTP failed-hop `total_ms` added. No CLI flags or exit codes changed.
+> - Deadlines are cooperative rather than a watchdog. Blocking OS calls and setup can overrun or be omitted
+>   from `duration_ms` (tests allow 80–250 ms jitter; a slow resolver can take longer). Parallel DNS/TCP remains
+>   Stage 16. POSIX and a wheel rebuild were not run in this session (packaging untouched).
+
 ---
 
 ### B6. Invalid CLI input and report-write failures produce tracebacks — Medium/High
@@ -410,6 +428,17 @@ Confirmed: a `301` with no `Location` produces `All layers OK: final response 30
 **Fix:** classify a redirect status without a usable `Location` as `BAD_REDIRECT`/`UNFOLLOWED_REDIRECT`
 (or at least add a prominent note; do not call it "ALL GOOD").
 **Affected files:** `http_layer.py:164-184`, `verdict.py:447-470`, `tests/test_http.py`.
+
+> **Resolved in Stage 14 as part of B1 (2026-12-15).** Decision, implemented and tested:
+> - `301/302/303/307/308` + usable `Location` -> followed (behaviour unchanged).
+> - `301/302/303/307/308` with a missing, empty or whitespace-only `Location` -> `BAD_REDIRECT`
+>   (high confidence). The response URL and the status are both in the verdict, exit code `1`.
+> - `Location` that cannot be parsed or cannot be traced (out-of-range port, broken IPv6, no host) or uses a
+>   scheme other than `http`/`https` -> `BAD_REDIRECT` with the offending target and the redirecting hop.
+> - `300/304/305/306` -> `UNFOLLOWED_REDIRECT` (medium confidence): not followed by design, but no longer
+>   reported as "ALL GOOD".
+>
+> No `3xx` can produce an "ALL GOOD" verdict any more. See `stage-14-status.md` §1 and README "Limits".
 
 ### C3. Skipped-DNS reason is wrong for IP targets
 

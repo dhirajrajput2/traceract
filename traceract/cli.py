@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
+import os
 import sys
 from contextlib import nullcontext
 from dataclasses import asdict
@@ -15,14 +17,36 @@ from .path import build_path, format_path
 from .render import console, render_evidence, render_path, render_result, render_verdict
 from .ui import LiveTrace, glyphs_for, render_in_front, result_box
 from .report import to_markdown
+from .sanitize import sanitize_data, sanitize_text
 from .verdict import build_verdict
 from .target import TargetError, parse_target
+
+MAX_TIMEOUT = 300.0                    # 5 min per layer: isse zyada ka matlab nahi, aur typo bhi ho sakta hai
+
+
+def positive_timeout(text: str) -> float:
+    """argparse type: finite, 0 < t <= MAX_TIMEOUT. Galat value pe saaf `trace: error: ...` (exit 2).
+
+    Pehle `--timeout -1`/`nan`/`0` pipeline tak pahunch kar traceback deta tha (`socket` ValueError).
+    """
+    try:
+        value = float(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"invalid timeout {text!r}: expected a number of seconds") from None
+    if not math.isfinite(value):
+        raise argparse.ArgumentTypeError(f"invalid timeout {text!r}: must be a finite number of seconds")
+    if value <= 0:
+        raise argparse.ArgumentTypeError("timeout must be greater than 0 seconds")
+    if value > MAX_TIMEOUT:
+        raise argparse.ArgumentTypeError(f"timeout must be at most {MAX_TIMEOUT:.0f} seconds")
+    return value
 
 
 def _build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="trace", description="Trace a request layer by layer.")
     p.add_argument("url", help="e.g. https://example.com or example.com:8443/path")
-    p.add_argument("--timeout", type=float, default=5.0, help="per-layer timeout in seconds (default 5)")
+    p.add_argument("--timeout", type=positive_timeout, default=5.0,
+                   help=f"per-layer time budget in seconds, 0 < t <= {MAX_TIMEOUT:.0f} (default 5)")
     p.add_argument("--report", metavar="FILE", help="save the full raw result as JSON")
     p.add_argument("--md", metavar="FILE", help="save a readable markdown report")
     p.add_argument("-d", "--details", action="store_true",
@@ -32,7 +56,20 @@ def _build_parser() -> argparse.ArgumentParser:
     return p
 
 
-def main(argv: list[str] | None = None) -> int:
+def _write_output(path: str, text: str, label: str) -> bool:
+    """Report file likho; OSError pe traceback nahi, saaf message (exit code 1)."""
+    try:
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(text)
+    except OSError as exc:
+        reason = exc.strerror or str(exc)
+        print(f"trace: error: could not write {label} file {path!r}: {reason}", file=sys.stderr)
+        return False
+    console.print(f"{label} saved: {path}")
+    return True
+
+
+def _run(argv: list[str] | None = None) -> int:
     # Windows ke purane console pe unicode (punycode wale hosts etc.) print crash na kare.
     for stream in (sys.stdout, sys.stderr):
         try:
@@ -45,18 +82,14 @@ def main(argv: list[str] | None = None) -> int:
     try:
         target = parse_target(args.url)
     except TargetError as exc:
-        print(f"trace: error: {exc}", file=sys.stderr)
+        print(f"trace: error: {sanitize_text(exc)}", file=sys.stderr)
         return 2
 
     trace = LiveTrace(target, glyphs_for(console))
     animate = console.is_terminal and not args.no_anim     # file/pipe/CI mein animation nahi
-    try:
-        with (Live(trace, console=console, refresh_per_second=12, transient=False) if animate else nullcontext()):
-            results = run_pipeline(target, timeout=args.timeout, on_result=trace.finish, on_start=trace.start)
-            trace.finalize()
-    except KeyboardInterrupt:
-        print("\ninterrupted", file=sys.stderr)
-        return 130
+    with (Live(trace, console=console, refresh_per_second=12, transient=False) if animate else nullcontext()):
+        results = run_pipeline(target, timeout=args.timeout, on_result=trace.finish, on_start=trace.start)
+        trace.finalize()
     if not animate:
         console.print(trace)
     console.print()
@@ -84,16 +117,34 @@ def main(argv: list[str] | None = None) -> int:
         console.print("[dim]more:  --details (every field)   --md report-x.md (save)   --no-anim[/dim]")
         console.print()
 
+    write_failed = False
     if args.md:
-        with open(args.md, "w", encoding="utf-8") as f:
-            f.write(to_markdown(target, results, evidence, verdict))
-        console.print(f"markdown saved: {args.md}")
+        write_failed |= not _write_output(args.md, to_markdown(target, results, evidence, verdict), "markdown")
 
     if args.report:
-        with open(args.report, "w", encoding="utf-8") as f:
-            json.dump({"target": asdict(target), "results": [asdict(r) for r in results],
-                       "evidence": [asdict(e) for e in evidence],
-                       "verdict": asdict(verdict)}, f, indent=2)
-        console.print(f"report saved: {args.report}")
+        payload = sanitize_data({"target": asdict(target), "results": [asdict(r) for r in results],
+                                 "evidence": [asdict(e) for e in evidence],
+                                 "verdict": asdict(verdict)})
+        write_failed |= not _write_output(args.report, json.dumps(payload, indent=2), "report")
 
-    return 0 if all(r.ok for r in results) else 1
+    return 0 if all(r.ok for r in results) and not write_failed else 1
+
+
+def main(argv: list[str] | None = None) -> int:
+    """CLI wrapper: koi bhi unexpected exception clean internal-error message bane, traceback nahi."""
+    try:
+        return _run(argv)
+    except SystemExit:
+        raise                                   # argparse errors already exit 2 with a clean message
+    except KeyboardInterrupt:
+        print("\ninterrupted", file=sys.stderr)
+        return 130
+    except Exception as exc:
+        # Exception text kabhi server-controlled ho sakta hai (hostname, URL, TLS alert). Isliye
+        # terminal boundary pe wahi sanitize hota hai jo baaki output pe hota hai.
+        print(f"trace: internal error: {sanitize_text(f'{type(exc).__name__}: {exc}')}", file=sys.stderr)
+        print("trace: this is a bug in traceract, not in the site you traced; "
+              "set TRACERACT_DEBUG=1 and re-run to get a traceback.", file=sys.stderr)
+        if os.environ.get("TRACERACT_DEBUG"):
+            raise
+        return 1
