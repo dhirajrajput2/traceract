@@ -12,6 +12,7 @@ from dataclasses import asdict
 
 from rich.live import Live
 
+from . import fixexec
 from .detect.engine import SignatureError, detect
 from .layers import tcp_layer, tls_layer
 from .pipeline import run_pipeline
@@ -94,6 +95,8 @@ def _build_parser() -> argparse.ArgumentParser:
                    help="service name used in printed fix commands instead of <service-name>")
     p.add_argument("--proxy-config", metavar="PATH",
                    help="proxy config path used in printed check/validate/reload commands")
+    p.add_argument("--fix", action="store_true",
+                   help="opt-in: offer to run supported local fixes (service start/restart, reload Nginx) after y/N")
     p.add_argument("--report", metavar="FILE", help="save the full raw result as JSON")
     p.add_argument("--md", metavar="FILE", help="save a readable markdown report")
     p.add_argument("-d", "--details", action="store_true",
@@ -186,14 +189,54 @@ def _run(argv: list[str] | None = None) -> int:
         console.print("[dim]more:  --details (every field)   --md report-x.md (save)   --no-anim[/dim]")
         console.print()
 
+    fix_execution = None
+    if args.fix and not verdict.ok:
+        before_headline = verdict.headline
+        after_headline = before_headline
+        executed = fixexec.run_fix_steps(verdict.fix_steps)
+        fixed = False
+        if executed:
+            console.print()
+            console.print("[bold]Re-checking after fix actions...[/bold]")
+            results = run_pipeline(target, timeout=args.timeout, cafile=args.cafile)
+            evidence = []
+            try:
+                evidence = detect(results)
+            except SignatureError as exc:
+                console.print(f"[yellow]detection skipped: {exc}[/yellow]")
+            upstream = None
+            if args.upstream and any(r.layer == "http" and not r.ok and r.error_kind == "HTTP_502"
+                                     for r in results):
+                up_host, up_port = args.upstream
+                upstream = tcp_layer.probe(up_host, up_port, args.timeout)
+            verdict = build_verdict(results, evidence, target, upstream=upstream, command=_trace_command(argv),
+                                    service=args.service, proxy_config=args.proxy_config)
+            fixed = verdict.ok
+            after_headline = verdict.headline
+            if args.details:
+                render_verdict(verdict)
+            else:
+                console.print(result_box(verdict, results))
+        console.print()
+        console.print(f"[bold]FIX RESULT:[/bold] {'FIXED' if fixed else 'NOT FIXED'}")
+        console.print(f"  before: {sanitize_text(before_headline)}")
+        console.print(f"  after:  {sanitize_text(after_headline)}")
+        if not executed:
+            console.print("  (no fix actions were executed)")
+        fix_execution = {"enabled": True, "fixed": fixed, "before": before_headline,
+                         "after": after_headline, "actions": executed}
+
     write_failed = False
     if args.md:
-        write_failed |= not _write_output(args.md, to_markdown(target, results, evidence, verdict), "markdown")
+        write_failed |= not _write_output(
+            args.md, to_markdown(target, results, evidence, verdict, fix_execution=fix_execution), "markdown")
 
     if args.report:
-        payload = sanitize_data({"target": asdict(target), "results": [asdict(r) for r in results],
-                                 "evidence": [asdict(e) for e in evidence],
-                                 "verdict": asdict(verdict)})
+        body = {"target": asdict(target), "results": [asdict(r) for r in results],
+                "evidence": [asdict(e) for e in evidence], "verdict": asdict(verdict)}
+        if fix_execution is not None:
+            body["fix_execution"] = fix_execution
+        payload = sanitize_data(body)
         write_failed |= not _write_output(args.report, json.dumps(payload, indent=2), "report")
 
     return 0 if all(r.ok for r in results) and not write_failed else 1

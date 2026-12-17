@@ -51,7 +51,7 @@ def _layer_detail(r: LayerResult) -> str:
 
 
 def to_markdown(target: Target, results: list[LayerResult], evidence: list[Evidence], verdict: Verdict,
-                generated: str | None = None) -> str:
+                generated: str | None = None, fix_execution: dict | None = None) -> str:
     when = generated or datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
     # C6: authority IPv6 ke [] lagata hai. Query jaan-boojh ke heading mein nahi (privacy): JSON mein
     # `target.query` rehta hai, aur hop URLs poore hain.
@@ -112,6 +112,25 @@ def to_markdown(target: Target, results: list[LayerResult], evidence: list[Evide
         expect = sanitize_text(str(st.get("expect", "")))
         out.append(f"{label} `{cmd}`" + (f" — expect: {expect}" if expect else ""))
     if verify_steps:
+        out.append("")
+    if fix_execution is not None:
+        actions = fix_execution.get("actions") or []
+        out += ["## Fix execution", "",
+                f"Result: {'fixed' if fix_execution.get('fixed') else 'not fixed'}", ""]
+        if fix_execution.get("before"):
+            out.append(f"- before: {sanitize_text(str(fix_execution['before']))}")
+        if fix_execution.get("after"):
+            out.append(f"- after: {sanitize_text(str(fix_execution['after']))}")
+        out.append("")
+        if actions:
+            out.append("Executed actions:")
+            for i, act in enumerate(actions, 1):
+                if not isinstance(act, dict):
+                    continue
+                cmd = sanitize_text(str(act.get("command", "")))
+                out.append(f"{i}. `{cmd}` — exit code {act.get('exit_code')}")
+        else:
+            out.append("No fix actions were executed.")
         out.append("")
 
     out += ["## Path", "", f"`{sanitize_text(format_path(build_path(results, evidence)))}`", "",

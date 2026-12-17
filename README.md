@@ -27,7 +27,7 @@ Without installing: `pip install -r requirements.txt`, then `python -m traceract
 ## Usage
 
 ```
-trace <url> [-d] [--timeout SECONDS] [--cafile FILE.pem] [--upstream HOST:PORT] [--service NAME] [--proxy-config PATH] [--no-anim] [--report FILE.json] [--md FILE.md]
+trace <url> [-d] [--timeout SECONDS] [--cafile FILE.pem] [--upstream HOST:PORT] [--service NAME] [--proxy-config PATH] [--fix] [--no-anim] [--report FILE.json] [--md FILE.md]
 ```
 
 | option | meaning |
@@ -38,6 +38,7 @@ trace <url> [-d] [--timeout SECONDS] [--cafile FILE.pem] [--upstream HOST:PORT] 
 | `--upstream HOST:PORT` | run this on the server: when the trace ends in HTTP 502, traceract makes one read-only TCP connect to this upstream and reports whether it is reachable (refused, timed out, ok) in the verdict. |
 | `--service NAME` | use this service name in printed fix/check commands instead of `<service-name>` |
 | `--proxy-config PATH` | use this proxy config path in printed check/validate/reload commands instead of placeholders |
+| `--fix` | opt-in local fix execution: offers supported actions (start/restart a service, reload Nginx) with the exact command and a `y/N` prompt (default No). Non-interactive sessions run nothing. |
 | `-d`, `--details` | show every field of every layer, not just the short summary |
 | `--no-anim` | no live animation (it is switched off by itself when output is a pipe or a file) |
 | `--report FILE` | full raw result as JSON |
@@ -115,6 +116,12 @@ undo it). Steps that change the system are marked; config is validated before re
 When the cause is unknown, only read-only diagnostic steps are shown. Traceract prints commands and never runs
 them, and never suggests disabling TLS verification. Output order is diagnosis, checks, fix, verify; the same
 fields appear in CLI, JSON and Markdown.
+
+With `--fix`, traceract can run only built-in actions (service start/restart, Nginx reload on Linux
+`systemctl` or Windows PowerShell) after showing the exact command and asking `y/N` (default No).
+Steps with placeholders and all other steps stay print-only. `nginx -t` runs before reload and stops
+on failure; execution stops on the first failed action. Afterwards the diagnosis is rerun and
+before/after is printed as fixed or not fixed; executed actions and exit codes go into JSON and Markdown.
 
 ### `--details`
 

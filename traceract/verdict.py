@@ -125,10 +125,22 @@ def _step(command: str, expect: str) -> dict:
     return {"command": command, "expect": expect}
 
 
-def _fix_step(command: str, changes: str, expect: str, undo: str, changes_system: bool = True) -> dict:
-    """Stage 17: ek remediation step; changes_system True ho to output/JSON mein mark hota hai."""
-    return {"command": command, "changes": changes, "expect": expect, "undo": undo,
+def _fix_step(command: str, changes: str, expect: str, undo: str, changes_system: bool = True,
+              action: str | None = None, service: str | None = None,
+              proxy_config: str | None = None) -> dict:
+    """Stage 17: ek remediation step; changes_system True ho to output/JSON mein mark hota hai.
+
+    Stage 18: action/service/proxy_config sirf built-in executable actions ke liye hain
+    (start_service, restart_service, reload_nginx); baaki steps print-only rehte hain.
+    """
+    step = {"command": command, "changes": changes, "expect": expect, "undo": undo,
             "changes_system": changes_system}
+    if action:
+        step["action"] = action
+        step["service"] = service or ""
+        if proxy_config is not None:
+            step["proxy_config"] = proxy_config
+    return step
 
 
 def _diag_step(step: dict) -> dict:
@@ -198,7 +210,21 @@ def _start_service_fix(service: str | None = None) -> dict:
     return _fix_step(
         cmd, f"starts the {svc} service (changes system state)",
         f"{svc} is running and the expected port accepts TCP connections",
-        f"{undo_cmd} (or return the service to its previous state)", True)
+        f"{undo_cmd} (or return the service to its previous state)", True,
+        action="start_service", service=svc)
+
+
+def _restart_service_fix(service: str | None = None) -> dict:
+    svc = _svc(service)
+    if _windows():
+        cmd = f"Restart-Service -Name {svc}"
+    else:
+        cmd = f"systemctl restart {svc}"
+    return _fix_step(
+        cmd, f"restarts the {svc} service (changes system state)",
+        f"{svc} restarted and the expected port answers",
+        f"restart it again or restore the previous state of {svc}", True,
+        action="restart_service", service=svc)
 
 
 def _reload_fix(service: str | None = None, proxy_config: str | None = None) -> dict:
@@ -212,7 +238,8 @@ def _reload_fix(service: str | None = None, proxy_config: str | None = None) -> 
     return _fix_step(
         cmd, f"reloads {svc} with the updated proxy/certificate config only after '{config_test}' passes",
         f"{config_test} succeeds and {svc} reloads cleanly",
-        "restore the previous config/certificate from backup and re-run the same validated reload", True)
+        "restore the previous config/certificate from backup and re-run the same validated reload", True,
+        action="reload_nginx", service=svc, proxy_config=proxy_config or "")
 
 
 def _cafile_fix(host: str, port, scheme: str = "https") -> dict:
