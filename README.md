@@ -28,6 +28,7 @@ Without installing: `pip install -r requirements.txt`, then `python -m traceract
 
 ```
 trace <url> [-d] [--timeout SECONDS] [--cafile FILE.pem] [--upstream HOST:PORT] [--service NAME] [--proxy-config PATH] [--fix] [--no-anim] [--report FILE.json] [--md FILE.md]
+python -m traceract --web [--port 8765]
 ```
 
 | option | meaning |
@@ -39,6 +40,7 @@ trace <url> [-d] [--timeout SECONDS] [--cafile FILE.pem] [--upstream HOST:PORT] 
 | `--service NAME` | use this service name in printed fix/check commands instead of `<service-name>` |
 | `--proxy-config PATH` | use this proxy config path in printed check/validate/reload commands instead of placeholders |
 | `--fix` | opt-in local fix execution: offers supported actions (start/restart a service, reload Nginx) with the exact command and a `y/N` prompt (default No). Non-interactive sessions run nothing. |
+| `--web` | serve a minimal local browser UI on `127.0.0.1` (default port 8765; `--port` overrides). Read-only: no fix actions, and requests with a non-local Host header are rejected. |
 | `-d`, `--details` | show every field of every layer, not just the short summary |
 | `--no-anim` | no live animation (it is switched off by itself when output is a pipe or a file) |
 | `--report FILE` | full raw result as JSON |
@@ -122,6 +124,14 @@ With `--fix`, traceract can run only built-in actions (service start/restart, Ng
 Steps with placeholders and all other steps stay print-only. `nginx -t` runs before reload and stops
 on failure; execution stops on the first failed action. Afterwards the diagnosis is rerun and
 before/after is printed as fixed or not fixed; executed actions and exit codes go into JSON and Markdown.
+
+### Local browser UI
+
+Run `python -m traceract --web` and open `http://127.0.0.1:8765/`. The single page takes a URL plus optional
+upstream, service and proxy config, calls the same diagnosis engine, and shows the JSON report data as a layer
+timeline, verdict, evidence, likely causes, next steps, fix steps and verify command, with copy buttons on
+commands. All target-derived text is rendered as text, never HTML. It is local-only (127.0.0.1 and Host header
+checked) and read-only: no `--fix` or actions run from the browser.
 
 ### `--details`
 

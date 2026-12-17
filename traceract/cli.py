@@ -84,7 +84,7 @@ def host_port(text: str) -> tuple[str, int]:
 
 def _build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="trace", description="Trace a request layer by layer.")
-    p.add_argument("url", help="e.g. https://example.com or example.com:8443/path")
+    p.add_argument("url", nargs="?", help="e.g. https://example.com or example.com:8443/path")
     p.add_argument("--timeout", type=positive_timeout, default=5.0,
                    help=f"per-layer time budget in seconds, 0 < t <= {MAX_TIMEOUT:.0f} (default 5)")
     p.add_argument("--cafile", metavar="FILE", type=readable_file,
@@ -103,6 +103,9 @@ def _build_parser() -> argparse.ArgumentParser:
                    help="show every field of every layer (default: short plain-English summary)")
     p.add_argument("--no-anim", action="store_true",
                    help="no live animation (it is switched off automatically when output is not a terminal)")
+    p.add_argument("--web", action="store_true",
+                   help="serve the local browser UI on 127.0.0.1 (read-only; no URL required)")
+    p.add_argument("--port", type=int, default=8765, help="port for --web (default 8765)")
     return p
 
 
@@ -135,6 +138,26 @@ def _trace_command(argv: list[str] | None) -> str:
     return " ".join(f'"{p}"' if any(c.isspace() for c in p) else p for p in parts)
 
 
+def diagnose_payload(url: str, *, timeout: float = 5.0, upstream_spec: tuple[str, int] | None = None,
+                     service: str | None = None, proxy_config: str | None = None,
+                     command: str | None = None, cafile: str | None = None) -> dict:
+    """Stage 19: web UI ke liye same diagnosis + same JSON report payload (no separate logic)."""
+    target = parse_target(url)
+    results = run_pipeline(target, timeout=timeout, cafile=cafile)
+    try:
+        evidence = detect(results)
+    except SignatureError:
+        evidence = []
+    upstream = None
+    if upstream_spec and any(r.layer == "http" and not r.ok and r.error_kind == "HTTP_502" for r in results):
+        up_host, up_port = upstream_spec
+        upstream = tcp_layer.probe(up_host, up_port, timeout)
+    verdict = build_verdict(results, evidence, target, upstream=upstream, command=command,
+                            service=service, proxy_config=proxy_config)
+    return sanitize_data({"target": asdict(target), "results": [asdict(r) for r in results],
+                          "evidence": [asdict(e) for e in evidence], "verdict": asdict(verdict)})
+
+
 def _run(argv: list[str] | None = None) -> int:
     # Windows ke purane console pe unicode (punycode wale hosts etc.) print crash na kare.
     for stream in (sys.stdout, sys.stderr):
@@ -143,7 +166,13 @@ def _run(argv: list[str] | None = None) -> int:
         except Exception:
             pass
 
-    args = _build_parser().parse_args(argv)
+    parser = _build_parser()
+    args = parser.parse_args(argv)
+    if args.web:
+        from .web import serve
+        return serve(port=args.port, timeout=args.timeout)
+    if not args.url:
+        parser.error("the following arguments are required: url (or use --web)")
 
     try:
         target = parse_target(args.url)
