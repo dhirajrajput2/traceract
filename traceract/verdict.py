@@ -88,6 +88,10 @@ def _windows(platform: str | None = None) -> bool:
     return (sys.platform if platform is None else platform).startswith("win")
 
 
+def _macos(platform: str | None = None) -> bool:
+    return (sys.platform if platform is None else platform) == "darwin"
+
+
 def _dns_cmd(host: str, server: str | None = None, platform: str | None = None) -> str:
     if _windows(platform):
         return f"Resolve-DnsName {host}" + (f" -Server {server}" if server else "")
@@ -168,6 +172,9 @@ def _listen_step(port) -> dict:
         return _step(f"Get-NetTCPConnection -LocalPort {port} -State Listen",
                      "shows the listening process; when nothing is listening, Get-NetTCPConnection raises "
                      "'No MSFT_NetTCPConnection objects found'")
+    if _macos():
+        return _step(f"lsof -nP -iTCP:{port} -sTCP:LISTEN",
+                     "shows the listening process and bind address; empty output means nothing is bound")
     return _step(f"ss -ltnp | grep ':{port}'",
                  "shows the listening process and bind address; empty means nothing is bound")
 
@@ -177,6 +184,9 @@ def _service_step(service: str | None = None) -> dict:
     if _windows():
         return _step(f"Get-Service -Name {svc}",
                      "Status shows Running or Stopped for the backend service")
+    if _macos():
+        return _step(f"pgrep -fl {svc}",
+                     "shows matching running process(es); empty output means it is not running")
     return _step(f"systemctl status {svc} --no-pager",
                  "Active: active (running) means the service is up; failed/inactive means it is down")
 
@@ -184,6 +194,9 @@ def _service_step(service: str | None = None) -> dict:
 def _logs_step(what: str = "service", service: str | None = None) -> dict:
     if _windows():
         return _step("Get-Content -Path <log-file> -Tail 50",
+                     f"look for crashes, restarts or errors in the {what} log near the time of the failure")
+    if _macos():
+        return _step("tail -n 50 <log-file>",
                      f"look for crashes, restarts or errors in the {what} log near the time of the failure")
     svc = _svc(service)
     return _step(f"journalctl -u {svc} -n 50 --no-pager",
@@ -194,6 +207,10 @@ def _upstream_config_step(up_host: str, up_port, proxy_config: str | None = None
     if _windows():
         cmd = (f"Select-String -Path \"{proxy_config}\" -Pattern 'proxy_pass|upstream'"
                if proxy_config else "Select-String -Path <proxy-config> -Pattern 'proxy_pass|upstream'")
+    elif _macos():
+        cmd = (f"grep -nE 'proxy_pass|upstream' \"{proxy_config}\""
+               if proxy_config else
+               "grep -RnE 'proxy_pass|upstream' /opt/homebrew/etc/nginx /usr/local/etc/nginx 2>/dev/null")
     else:
         cmd = (f"grep -nE 'proxy_pass|upstream' \"{proxy_config}\""
                if proxy_config else "grep -RnE 'proxy_pass|upstream' /etc/nginx /etc/haproxy 2>/dev/null")
@@ -203,43 +220,55 @@ def _upstream_config_step(up_host: str, up_port, proxy_config: str | None = None
 
 def _start_service_fix(service: str | None = None) -> dict:
     svc = _svc(service)
+    action = "start_service"
     if _windows():
         cmd, undo_cmd = f"Start-Service -Name {svc}", f"Stop-Service -Name {svc}"
+    elif _macos():
+        cmd, undo_cmd, action = f"brew services start {svc}", f"brew services stop {svc}", None
     else:
         cmd, undo_cmd = f"systemctl start {svc}", f"systemctl stop {svc}"
+    note = " (print-only on macOS)" if _macos() else ""
     return _fix_step(
-        cmd, f"starts the {svc} service (changes system state)",
+        cmd, f"starts the {svc} service (changes system state){note}",
         f"{svc} is running and the expected port accepts TCP connections",
         f"{undo_cmd} (or return the service to its previous state)", True,
-        action="start_service", service=svc)
+        action=action, service=svc)
 
 
 def _restart_service_fix(service: str | None = None) -> dict:
     svc = _svc(service)
+    action = "restart_service"
     if _windows():
         cmd = f"Restart-Service -Name {svc}"
+    elif _macos():
+        cmd, action = f"brew services restart {svc}", None
     else:
         cmd = f"systemctl restart {svc}"
+    note = " (print-only on macOS)" if _macos() else ""
     return _fix_step(
-        cmd, f"restarts the {svc} service (changes system state)",
+        cmd, f"restarts the {svc} service (changes system state){note}",
         f"{svc} restarted and the expected port answers",
         f"restart it again or restore the previous state of {svc}", True,
-        action="restart_service", service=svc)
+        action=action, service=svc)
 
 
 def _reload_fix(service: str | None = None, proxy_config: str | None = None) -> dict:
     """Proxy reload: pehle config validate (`nginx -t`), tabhi reload; khud koi file edit nahi karta."""
     svc = _svc(service)
     config_test = f"nginx -t -c \"{proxy_config}\"" if proxy_config else "nginx -t"
+    action = "reload_nginx"
     if _windows():
         cmd = f"{config_test}; if ($LASTEXITCODE -eq 0) {{ Restart-Service -Name {svc} }}"
+    elif _macos():
+        cmd, action = f"{config_test} && nginx -s reload", None
     else:
         cmd = f"{config_test} && systemctl reload {svc}"
+    note = " (print-only on macOS)" if _macos() else ""
     return _fix_step(
-        cmd, f"reloads {svc} with the updated proxy/certificate config only after '{config_test}' passes",
+        cmd, f"reloads {svc} with the updated proxy/certificate config only after '{config_test}' passes{note}",
         f"{config_test} succeeds and {svc} reloads cleanly",
         "restore the previous config/certificate from backup and re-run the same validated reload", True,
-        action="reload_nginx", service=svc, proxy_config=proxy_config or "")
+        action=action, service=svc, proxy_config=proxy_config or "")
 
 
 def _cafile_fix(host: str, port, scheme: str = "https") -> dict:

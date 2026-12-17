@@ -4,16 +4,33 @@ Trace a web request layer by layer (DNS, TCP, TLS, HTTP), say **where** it break
 CDN / WAF / proxy / firewall signals show up on the path, each with an honest confidence level.
 
 ```
-trace www.python.org
+traceract www.python.org
 ```
 
 It is an X-ray of the *network path*, not a browser: it cannot see browser cache, HSTS preload, extensions, or what
 happens inside a CDN. It only reports what the path shows, and says how sure it is.
 
-## Install
+## Quick start
 
-Python 3.11+ (developed on 3.12; the suite uses local sockets and needs no internet). Stage 14 was verified
-on Windows only — POSIX was not re-run in that session.
+Requires **Python 3.11 or newer**. Free and open source under the MIT license.
+
+Install [pipx](https://pipx.pypa.io/) first:
+
+- **Windows (PowerShell):** `py -m pip install --user pipx` then `py -m pipx ensurepath`
+- **macOS (Homebrew):** `brew install pipx` then `pipx ensurepath`
+- **Linux:** `python3 -m pip install --user pipx` then `python3 -m pipx ensurepath`
+
+Then install traceract from GitHub and run it:
+
+```bash
+pipx install https://github.com/dhirajrajput2/traceract/archive/refs/heads/main.zip
+traceract example.com
+traceract --web
+```
+
+Upgrade with `pipx upgrade traceract` and uninstall with `pipx uninstall traceract`.
+
+## Install
 
 From a checkout (gives you both `traceract` and `trace` commands):
 
@@ -50,7 +67,7 @@ python -m traceract --web [--port 8765]
 | `--upstream HOST:PORT` | run this on the server: when the trace ends in HTTP 502, traceract makes one read-only TCP connect to this upstream and reports whether it is reachable (refused, timed out, ok) in the verdict. |
 | `--service NAME` | use this service name in printed fix/check commands instead of `<service-name>` |
 | `--proxy-config PATH` | use this proxy config path in printed check/validate/reload commands instead of placeholders |
-| `--fix` | opt-in local fix execution: offers supported actions (start/restart a service, reload Nginx) with the exact command and a `y/N` prompt (default No). Non-interactive sessions run nothing. |
+| `--fix` | opt-in local fix execution: offers supported actions (start/restart a service, reload Nginx) with the exact command and a `y/N` prompt (default No). Non-interactive sessions run nothing. On macOS it is print-only: commands are shown but never run. |
 | `--web` | serve a minimal local browser UI on `127.0.0.1` (default port 8765; `--port` overrides). Read-only: no fix actions, and requests with a non-local Host header are rejected. |
 | `-d`, `--details` | show every field of every layer, not just the short summary |
 | `--no-anim` | no live animation (it is switched off by itself when output is a pipe or a file) |

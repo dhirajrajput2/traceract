@@ -23,6 +23,10 @@ def _windows() -> bool:
     return sys.platform.startswith("win")
 
 
+def _macos() -> bool:
+    return sys.platform == "darwin"
+
+
 def _has_placeholder(value) -> bool:
     return isinstance(value, str) and bool(_PLACEHOLDER.search(value))
 
@@ -33,7 +37,7 @@ def _display(argv: list[str]) -> str:
 
 def eligible_action(step) -> str | None:
     """Action name agar step executable hai; print-only/skipped steps pe None."""
-    if not isinstance(step, dict) or not step.get("changes_system"):
+    if _macos() or not isinstance(step, dict) or not step.get("changes_system"):
         return None
     action = step.get("action")
     if action not in ACTIONS:
@@ -52,6 +56,8 @@ def eligible_action(step) -> str | None:
 
 def build_commands(step: dict, action: str | None = None) -> list[list[str]]:
     """Built-in action ko argv lists mein badlo (koi shell string nahi)."""
+    if _macos():
+        return []
     action = action or step.get("action")
     service = str(step.get("service") or "")
     config = str(step.get("proxy_config") or "")
@@ -77,6 +83,9 @@ def run_fix_steps(steps, *, input_fn=None, out=None, interactive: bool | None = 
     Return: executed actions [{"action", "command", "exit_code", "ok"}].
     """
     out = out or print
+    if _macos():
+        out("--fix: print-only on macOS, so no fix actions were run.")
+        return []
     if interactive is None:
         try:
             interactive = bool(sys.stdin.isatty())
