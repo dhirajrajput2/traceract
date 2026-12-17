@@ -130,3 +130,19 @@ def run(target: Target, timeout: float = 5.0, prior: list[LayerResult] | None = 
     message = attempts[0]["message"] if kind != "MIXED" else "different failures on different IPs"
     return LayerResult(layer=LAYER, ok=False, duration_ms=total, data=data,
                        error=f"{kind}: {message}", error_kind=kind)
+
+
+def probe(host: str, port: int, timeout: float = 5.0) -> dict:
+    """Stage 16: --upstream ke liye ek read-only TCP connect. Reachability + failure kind."""
+    if is_ip_literal(host):
+        result = connect_one(host, port, timeout)
+        return {"host": host, "port": port, **result}
+    try:
+        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    except OSError as exc:
+        kind = "DNS_FAIL" if isinstance(exc, socket.gaierror) else "ERROR"
+        return {"host": host, "port": port, "ok": False, "ms": 0.0, "kind": kind,
+                "message": f"{type(exc).__name__}: {exc}"}
+    ip = infos[0][4][0]
+    result = connect_one(ip, port, timeout)
+    return {"host": host, "port": port, "ip": ip, **result}

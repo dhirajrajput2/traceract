@@ -199,6 +199,24 @@ def render_verdict(v) -> None:
         console.print(f"  {escape(sanitize_text(v.why, keep_newlines=True))}")
     for b in v.based_on:
         console.print(f"  [dim]based on:[/dim] {escape(sanitize_text(b))}")
+    evidence = getattr(v, "evidence", None)
+    if isinstance(evidence, list) and evidence:
+        console.print("  [bold]evidence:[/bold]")
+        for e in evidence:
+            console.print(f"    - {escape(sanitize_text(str(e)))}")
+    causes = getattr(v, "likely_causes", None)
+    if isinstance(causes, list) and causes:
+        console.print("  [bold]likely causes:[/bold]")
+        for c in causes:
+            console.print(f"    - {escape(sanitize_text(str(c)))}")
+    steps = getattr(v, "next_steps", None)
+    if isinstance(steps, list) and steps:
+        console.print("  [bold]next steps (read-only, run yourself):[/bold]")
+        for i, st in enumerate(steps, 1):
+            cmd = sanitize_text(str(st.get("command", ""))) if isinstance(st, dict) else sanitize_text(str(st))
+            console.print(f"    {i}. [cyan]{escape(cmd)}[/cyan]")
+            if isinstance(st, dict) and st.get("expect"):
+                console.print(f"       [dim]expect: {escape(sanitize_text(str(st['expect'])))}[/dim]")
     for i, c in enumerate(v.next_checks, 1):
         console.print(f"  [cyan]next {i}:[/cyan] {escape(sanitize_text(c))}")
     for n in v.notes:

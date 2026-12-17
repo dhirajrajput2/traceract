@@ -27,7 +27,7 @@ Without installing: `pip install -r requirements.txt`, then `python -m traceract
 ## Usage
 
 ```
-trace <url> [-d] [--timeout SECONDS] [--cafile FILE.pem] [--no-anim] [--report FILE.json] [--md FILE.md]
+trace <url> [-d] [--timeout SECONDS] [--cafile FILE.pem] [--upstream HOST:PORT] [--no-anim] [--report FILE.json] [--md FILE.md]
 ```
 
 | option | meaning |
@@ -35,6 +35,7 @@ trace <url> [-d] [--timeout SECONDS] [--cafile FILE.pem] [--no-anim] [--report F
 | `url` | `https://example.com`, `example.com` (https assumed), `http://host:8080/path`, `https://[::1]:8443/`; a trailing DNS root dot is normalized (`www.python.org.` is `www.python.org`) |
 | `--timeout` | shared wall-clock budget per layer in seconds, `0 < t <= 300` (default 5). Everything a layer does shares it: DNS A/AAAA plus the NS walk, all TCP attempts, both TLS handshakes, every redirect hop. A full run is **not** strictly bounded to 4×: the budget is cooperative (not a watchdog), and name resolution (`getaddrinfo`) has no portable timeout in the stdlib. Slow paths need `--timeout 20`. |
 | `--cafile FILE` | PEM CA bundle used for TLS verification, for a private or enterprise CA. The file is validated when the options are parsed: a missing, empty, unreadable or non-PEM file is an input error (exit code `2`) naming the file, and never silently falls back to the system trust store. There is no flag to disable verification. |
+| `--upstream HOST:PORT` | run this on the server: when the trace ends in HTTP 502, traceract makes one read-only TCP connect to this upstream and reports whether it is reachable (refused, timed out, ok) in the verdict. |
 | `-d`, `--details` | show every field of every layer, not just the short summary |
 | `--no-anim` | no live animation (it is switched off by itself when output is a pipe or a file) |
 | `--report FILE` | full raw result as JSON |
@@ -100,6 +101,12 @@ more:  --details (every field)   --md report-x.md (save)   --no-anim
 
 "How sure" is about the **cause**, not the symptom. A refused connection is certain; a timeout is only a guess,
 because a firewall drop, a dead host and packet loss look the same from outside.
+
+For HTTP 502, TCP refused, TCP timeout, TLS expired, hostname mismatch and untrusted chain, the verdict also
+lists **evidence**, **likely causes** and **next steps** (a read-only command per OS plus what to expect). The
+same fields appear in the CLI output, the JSON report and the Markdown report; traceract prints commands and
+never runs them. With `--upstream HOST:PORT`, a 502 verdict also says whether that upstream accepted a TCP
+connection.
 
 ### `--details`
 

@@ -70,6 +70,20 @@ def to_markdown(target: Target, results: list[LayerResult], evidence: list[Evide
     if verdict.next_checks:
         out += ["Next checks:"] + [f"{i}. {sanitize_text(c)}"
                                    for i, c in enumerate(verdict.next_checks, 1)] + [""]
+    if verdict.evidence:
+        out += ["Evidence:"] + [f"- {sanitize_text(e)}" for e in verdict.evidence] + [""]
+    if verdict.likely_causes:
+        out += ["Likely causes:"] + [f"- {sanitize_text(c)}" for c in verdict.likely_causes] + [""]
+    if verdict.next_steps:
+        out += ["Next steps (read-only, not run by traceract):"]
+        for i, st in enumerate(verdict.next_steps, 1):
+            if isinstance(st, dict):
+                cmd = sanitize_text(str(st.get("command", "")))
+                expect = sanitize_text(str(st.get("expect", "")))
+            else:
+                cmd, expect = sanitize_text(str(st)), ""
+            out.append(f"{i}. `{cmd}`" + (f" — expect: {expect}" if expect else ""))
+        out.append("")
     if verdict.notes:
         out += ["Notes:"] + [f"- {sanitize_text(n)}" for n in verdict.notes] + [""]
 

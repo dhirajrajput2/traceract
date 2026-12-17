@@ -33,6 +33,10 @@ class Verdict:
     based_on: list[str] = field(default_factory=list)
     next_checks: list[str] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
+    # Stage 16: same structured data in CLI, JSON and Markdown (populated for the six covered cases).
+    evidence: list[str] = field(default_factory=list)
+    likely_causes: list[str] = field(default_factory=list)
+    next_steps: list[dict] = field(default_factory=list)   # [{"command": str, "expect": str}]
 
 
 @dataclass
@@ -42,6 +46,9 @@ class _Finding:
     confidence: str
     based_on: list[str] = field(default_factory=list)
     checks: list[str] = field(default_factory=list)
+    evidence: list[str] = field(default_factory=list)
+    likely_causes: list[str] = field(default_factory=list)
+    next_steps: list[dict] = field(default_factory=list)
 
 
 # ---------------------------------------------------------------- helpers
@@ -108,6 +115,91 @@ def _last_hop(r: LayerResult) -> dict | None:
     return hops[-1] if hops else None
 
 
+# ---------------------------------------------------------------- Stage 16: evidence / causes / read-only steps
+
+def _step(command: str, expect: str) -> dict:
+    return {"command": command, "expect": expect}
+
+
+def _url_authority(host: str, port) -> str:
+    return f"[{host}]:{port}" if ":" in host and not host.startswith("[") else f"{host}:{port}"
+
+
+def _url_for(host: str, port, scheme: str = "https") -> str:
+    host_part = f"[{host}]" if ":" in host and not host.startswith("[") else host
+    return f"{scheme}://{host_part}:{port}/"
+
+
+def _listen_step(port) -> dict:
+    if _windows():
+        return _step(f"Get-NetTCPConnection -LocalPort {port} -State Listen",
+                     "shows the process listening on the port; empty means nothing is bound")
+    return _step(f"ss -ltnp | grep ':{port}'",
+                 "shows the listening process and bind address; empty means nothing is bound")
+
+
+def _connect_step(host: str, port) -> dict:
+    if _windows():
+        return _step(f"Test-NetConnection {host} -Port {port}",
+                     "TcpTestSucceeded tells you whether the port accepts a TCP connection")
+    return _step(f"nc -vz -w 5 {host} {port}",
+                 "succeeded means the port answers; refused/timed out shows the failure directly")
+
+
+def _cert_step(host: str, port, show_chain: bool = False) -> dict:
+    if _windows():
+        return _step(f"curl.exe -v {_url_for(host, port)}",
+                     "the TLS error line names expiry, hostname mismatch or untrusted issuer")
+    extra = " -showcerts" if show_chain else ""
+    return _step(f"openssl s_client -connect {_url_authority(host, port)} -servername {host}{extra} </dev/null",
+                 "shows the served certificate" + (" chain" if show_chain else " dates/subject") +
+                 " and the Verify return code")
+
+
+def _curl_step(host: str, port, scheme: str = "https") -> dict:
+    cmd = f"{'curl.exe' if _windows() else 'curl'} -vI {_url_for(host, port, scheme)}"
+    return _step(cmd, "shows the certificate/connection error (or success) from this machine")
+
+
+def _tcp_evidence(d: dict, port) -> list[str]:
+    out = []
+    for a in (d.get("attempts") or [])[:4]:
+        line = f"tcp {a.get('ip')}:{port} -> {a.get('kind') or 'connected'}"
+        if a.get("ms") is not None:
+            line += f" in {a['ms']} ms"
+        out.append(line)
+    return out
+
+
+def _tls_evidence(d: dict) -> list[str]:
+    cert = d.get("cert") or {}
+    out = []
+    if cert:
+        out.append(f"tls: certificate subject {cert.get('subject_cn')} issued by {cert.get('issuer_cn')}, "
+                   f"valid until {str(cert.get('not_after', ''))[:10]} (days left: {cert.get('days_left')})")
+    if d.get("tls_version"):
+        out.append(f"tls: handshake {d['tls_version']} via {d.get('ip', 'unknown IP')}")
+    if d.get("public_bundle_ok") is not None:
+        out.append(f"tls: public CA bundle verifies the chain: {d['public_bundle_ok']}")
+    ve = d.get("verify_error") or {}
+    if ve.get("message"):
+        out.append(f"tls: verification error {ve.get('kind')}: {ve.get('message')}")
+    return out
+
+
+def _upstream_evidence(upstream: dict | None) -> list[str]:
+    if not upstream:
+        return []
+    target = _url_authority(str(upstream.get("host")), upstream.get("port"))
+    if upstream.get("ok"):
+        line = f"upstream {target}: TCP connect succeeded"
+        if upstream.get("ms") is not None:
+            line += f" in {upstream['ms']} ms"
+        return [line]
+    return [f"upstream {target}: TCP connect failed "
+            f"({upstream.get('kind') or 'ERROR'}: {upstream.get('message') or 'no detail'})"]
+
+
 # ---------------------------------------------------------------- DNS
 
 def _dns(r: LayerResult, ev: list[Evidence], host: str) -> _Finding:
@@ -167,11 +259,23 @@ def _tcp(r: LayerResult, ev: list[Evidence], host: str) -> _Finding:
             "firewall is actively rejecting. Those two look identical from outside.",
             "high", fw,
             ["Is the service running and bound to this port (not only to 127.0.0.1)?",
-             "Right port? https defaults to 443 and http to 80", "Look for firewall REJECT rules"])
+             "Right port? https defaults to 443 and http to 80", "Look for firewall REJECT rules"],
+            evidence=_tcp_evidence(d, port),
+            likely_causes=[
+                f"No process is listening on port {port} (service stopped, crashed, or bound only to 127.0.0.1)",
+                "A firewall or security group is rejecting with RST instead of silently dropping",
+                "The URL uses the wrong port or scheme"],
+            next_steps=[_listen_step(port), _connect_step(host, port)])
     if k == "TIMEOUT":
         private = bool(ips) and all(ipaddress.ip_address(i).is_private for i in ips)
         extra = (" These are private addresses (RFC 1918): unreachable unless you are on that network or VPN."
                  if private else "")
+        causes = [
+            "A firewall, security group or ACL is silently dropping SYN packets",
+            "The host is down, the IP is wrong, or the route goes into a blackhole",
+            "A slow path needs a larger --timeout"]
+        if private:
+            causes.append("The address is private (RFC 1918): it may need VPN or on-network access")
         return _Finding(
             f"No reply from port {port} (timeout)",
             "SYN packets got no answer within the timeout. Most often a firewall, security group or ACL silently "
@@ -180,7 +284,11 @@ def _tcp(r: LayerResult, ev: list[Evidence], host: str) -> _Finding:
             "low", fw,
             ["Try from another network (phone hotspot) to see if it is specific to your path",
              "Cloud host? Check the security group / NSG / VPC firewall for this port",
-             "Slow path? Retry with --timeout 20", f"{_trace_cmd('<ip>')} shows where packets stop"])
+             "Slow path? Retry with --timeout 20", f"{_trace_cmd('<ip>')} shows where packets stop"],
+            evidence=_tcp_evidence(d, port),
+            likely_causes=causes,
+            next_steps=[_connect_step(host, port),
+                        _step(_trace_cmd(host), "hops that stop answering show where packets are dropped")])
     if k == "UNREACHABLE":
         v6 = " An IPv6 address without working IPv6 connectivity gives exactly this." if any(":" in i for i in ips) else ""
         return _Finding(
@@ -200,7 +308,7 @@ def _tcp(r: LayerResult, ev: list[Evidence], host: str) -> _Finding:
 
 # ---------------------------------------------------------------- TLS
 
-def _tls(r: LayerResult, ev: list[Evidence], host: str) -> _Finding:
+def _tls(r: LayerResult, ev: list[Evidence], host: str, port: int = 443) -> _Finding:
     d = r.data or {}
     cert = d.get("cert") or {}
     k = r.error_kind
@@ -215,7 +323,13 @@ def _tls(r: LayerResult, ev: list[Evidence], host: str) -> _Finding:
             "client rejects the certificate. Almost always a missed renewal: broken auto-renew job, a stale cert "
             "deployed, or one old server among several.",
             "high", [], ["Renew and redeploy, then reload the web server / load balancer",
-                         "Check the renewal job logs (certbot, ACM, cron)"] + several)
+                         "Check the renewal job logs (certbot, ACM, cron)"] + several,
+            evidence=_tls_evidence(d),
+            likely_causes=[
+                "Certificate renewal failed or was not deployed",
+                "An old certificate is still served by one server behind a load balancer",
+                f"This probe checked {ip} only; other IPs of the host may differ"],
+            next_steps=[_cert_step(host, port), _curl_step(host, port)])
     if k == "CERT_NOT_YET_VALID":
         return _Finding(
             "Certificate is not valid yet",
@@ -230,21 +344,40 @@ def _tls(r: LayerResult, ev: list[Evidence], host: str) -> _Finding:
             "that server or vhost, DNS pointing at the wrong server, a missing default vhost / SNI, or a wildcard "
             "that is one level too shallow (*.a.com does not cover x.y.a.com).",
             "high", [], ["Compare the SAN list with the hostname you typed",
-                         "Is DNS pointing at the right server?", "Check the vhost / SNI configuration"] + several)
+                         "Is DNS pointing at the right server?", "Check the vhost / SNI configuration"] + several,
+            evidence=_tls_evidence(d) + [f"tls: SANs cover {names}; target host is '{host}'"],
+            likely_causes=[
+                f"The certificate does not include '{host}' in its SAN list",
+                "Wrong certificate for this virtual host, or a missing default vhost / SNI configuration",
+                "DNS points at a server serving a different site",
+                "The wildcard is too shallow (*.a.com does not cover x.y.a.com)"],
+            next_steps=[_cert_step(host, port), _curl_step(host, port)])
     if k == "SELF_SIGNED":
         return _Finding(
             "Certificate is self-signed",
             "The certificate signed itself: no trusted authority vouches for it. Normal for dev servers and "
             "devices, wrong on a public site.",
             "high", [], ["Install a certificate from a public CA (Let's Encrypt is free)",
-                         "Dev server? Trust it explicitly instead of disabling checks"])
+                         "Dev server? Trust it explicitly instead of disabling checks"],
+            evidence=_tls_evidence(d),
+            likely_causes=[
+                "The server uses a self-signed certificate (common on dev/test servers)",
+                "No public or corporate CA issued the certificate"],
+            next_steps=[_cert_step(host, port, show_chain=True), _curl_step(host, port)])
     if k == "SELF_SIGNED_IN_CHAIN":
         return _Finding(
             "Certificate chain ends at an untrusted root",
             f"The issuer is '{cert.get('issuer_cn')}', whose root is not in this machine's trust store: a private "
             "or corporate CA, or a TLS-intercepting proxy on this network.",
             "high", [], ["Corporate network? Your IT may need you to install their root CA",
-                         "Compare with a phone hotspot: if it passes there, something on your network intercepts TLS"])
+                         "Compare with a phone hotspot: if it passes there, something on your network intercepts TLS"],
+            evidence=_tls_evidence(d),
+            likely_causes=[
+                "The chain ends at a private/corporate root CA that is not in this machine's trust store",
+                "A TLS-inspecting proxy on this network is replacing the certificate"],
+            next_steps=[_cert_step(host, port, show_chain=True), _curl_step(host, port),
+                        _step(f"trace --cafile <ca-bundle.pem> {_url_for(host, port)}",
+                              "TLS verifies if the corporate root CA is in the bundle")])
     if k == "UNTRUSTED_ISSUER":
         if d.get("public_bundle_ok") is True:
             # C1: public bundle se chain ban gayi -> problem is machine ke trust store ki hai, cert ki nahi.
@@ -258,7 +391,14 @@ def _tls(r: LayerResult, ev: list[Evidence], host: str) -> _Finding:
                 "medium", [],
                 ["Compare with a browser on this machine",
                  "Pass the CA bundle explicitly: trace --cafile <ca-bundle.pem> <url>",
-                 "Corporate network? Ask IT for the missing root CA"])
+                 "Corporate network? Ask IT for the missing root CA"],
+                evidence=_tls_evidence(d),
+                likely_causes=[
+                    "This machine's trust store cannot build the chain that the public bundle accepts",
+                    "An outdated trust store, a TLS-inspecting proxy, or a missing enterprise root CA"],
+                next_steps=[_curl_step(host, port), _cert_step(host, port, show_chain=True),
+                            _step(f"trace --cafile <ca-bundle.pem> {_url_for(host, port)}",
+                                  "TLS verifies if the bundle contains the missing root CA")])
         bundle_note = (" A public CA bundle also could not verify it, which points at the served chain (for "
                        "example a missing intermediate) rather than only at this machine's store."
                        if d.get("public_bundle_ok") is False else "")
@@ -271,7 +411,15 @@ def _tls(r: LayerResult, ev: list[Evidence], host: str) -> _Finding:
             "medium", [], ["openssl s_client -connect <host>:443 -showcerts  shows the chain the server really sends",
                            "Compare with a browser on this machine",
                            "Private/corporate CA? Pass it explicitly: trace --cafile <ca-bundle.pem> <url>",
-                           "Or run https://www.ssllabs.com/ssltest/"])
+                           "Or run https://www.ssllabs.com/ssltest/"],
+            evidence=_tls_evidence(d),
+            likely_causes=[
+                "The server does not send the full intermediate certificate chain",
+                "The certificate is from a private/corporate CA or self-signed, and not trusted by this machine",
+                "A TLS-inspecting proxy or an outdated trust store is on this network/machine"],
+            next_steps=[_cert_step(host, port, show_chain=True), _curl_step(host, port),
+                        _step(f"trace --cafile <ca-bundle.pem> {_url_for(host, port)}",
+                              "TLS verifies if the missing CA root is in the bundle")])
     if k == "CERT_REVOKED":
         return _Finding("Certificate was revoked", "The issuing CA revoked this certificate.", "high", [],
                         ["Replace the certificate"])
@@ -386,7 +534,8 @@ def _cloudflare_52x(status: int, ev: list[Evidence], edges: list[str]) -> _Findi
                     checks + [isolate, "Look this request up by its Ray ID (the cf-ray header) in Cloudflare's logs"])
 
 
-def _http_status(status: int, reason: str, ev: list[Evidence]) -> _Finding:
+def _http_status(status: int, reason: str, ev: list[Evidence], upstream: dict | None = None,
+                 host: str = "the host", port: int = 443, scheme: str = "https") -> _Finding:
     block = [e for e in ev if e.role == "waf" and e.signal.startswith("body matches")]
     edges = _edges(ev)
     via = f" via {', '.join(edges)}" if edges else ""
@@ -436,21 +585,53 @@ def _http_status(status: int, reason: str, ev: list[Evidence]) -> _Finding:
                         "Too many requests from this IP. Enforced by the origin or by an edge/WAF.",
                         "high", _edge_cites(ev, edges), ["Wait, then retry once"])
     if status == 502:
+        base_evidence = ([f"http: response {status} {reason or 'Bad Gateway'}".strip()]
+                         + _edge_cites(ev, edges) + _upstream_evidence(upstream))
+        if upstream:
+            up = upstream
+            up_target = _url_authority(str(up.get("host")), up.get("port"))
+            if up.get("ok"):
+                up_causes = [f"The probed upstream ({up_target}) accepts TCP connections, so the proxy reached it; "
+                             "the 502 is likely an application/protocol failure there (crash, bad HTTP reply, "
+                             "wrong Host/SNI)"]
+            else:
+                up_causes = [f"The probed upstream ({up_target}) is NOT reachable "
+                             f"({up.get('kind') or 'ERROR'}: {up.get('message') or 'no detail'}): the backend is "
+                             "down, on the wrong port, or blocked by a firewall"]
+            up_steps = [_curl_step(str(up.get("host")), up.get("port"), "http"), _listen_step(up.get("port"))]
+        else:
+            up_causes = ["The upstream/backend service is down, crashed, or not listening on the configured port",
+                         "The proxy points at the wrong upstream host/port or protocol (HTTP vs HTTPS)"]
+            if _windows():
+                up_steps = [_step("Get-Content -Path <proxy-error-log> -Tail 50",
+                                  "look for connection refused / upstream errors near the 502")]
+            else:
+                up_steps = [_step("journalctl -u nginx -n 50 --no-pager",
+                                  "look for 'connect() failed' or upstream errors near the 502")]
+            up_steps.append(_step(f"trace --upstream <backend-host>:<backend-port> {_url_for(host, port, scheme)}",
+                                  "adds a TCP reachability line for the backend from this server"))
         if not edges:
+            causes = (["No proxy/CDN was identified; the origin app may send 502 itself, or a hidden proxy is in "
+                       "front"] + up_causes)
             return _Finding(
                 "Bad gateway (502), but no proxy was identified",
                 "By definition a gateway or proxy sends 502 when its upstream failed. Here no proxy/CDN signature "
                 "matched, and some servers emit 502 themselves (an application error, or a test endpoint such as "
                 "httpbin's /status/502 that does it on purpose). So whether a hidden proxy exists, or this is the "
                 "origin speaking, is unconfirmed.",
-                "low", [], ["Compare with a browser", "If you run the server: check the app and any proxy in front"])
+                "low", [], ["Compare with a browser", "If you run the server: check the app and any proxy in front"],
+                evidence=base_evidence, likely_causes=causes,
+                next_steps=up_steps + [_curl_step(host, port, scheme)])
         return _Finding(
             f"Bad gateway (502) at {', '.join(edges)}: the origin gave it a bad reply",
             f"{', '.join(edges)} answered, but its upstream returned an invalid reply or closed the connection. "
             "The edge is alive; the problem is behind it: origin crashed, wrong origin port/protocol, or a TLS "
             "mismatch between edge and origin.",
             "medium", _edge_cites(ev, edges), ["Check the origin service and its logs",
-                                               "Check the edge-to-origin protocol and port"])
+                                               "Check the edge-to-origin protocol and port"],
+            evidence=base_evidence,
+            likely_causes=up_causes + ["The edge is alive; the failure is on the leg behind it"],
+            next_steps=up_steps + [_curl_step(host, port, scheme)])
     if status == 503:
         return _Finding(
             f"Service unavailable (503){via}",
@@ -477,7 +658,8 @@ def _http_status(status: int, reason: str, ev: list[Evidence]) -> _Finding:
                     "WAFs for unusual requests.", "medium", _edge_cites(ev, edges), ["Compare with a browser"])
 
 
-def _http(r: LayerResult, ev: list[Evidence], host: str) -> _Finding:
+def _http(r: LayerResult, ev: list[Evidence], host: str, upstream: dict | None = None,
+          port: int = 443, scheme: str = "https") -> _Finding:
     k = r.error_kind or ""
     edges = _edges(ev)
     # C11: failed hop pehla bhi ho sakta hai. "redirect target" tabhi likho jab pehle hop ka jawab aa chuka ho.
@@ -489,7 +671,8 @@ def _http(r: LayerResult, ev: list[Evidence], host: str) -> _Finding:
         edge_txt = edge_txt or " The first hop answered; the redirect target is a different connection."
     if k.startswith("HTTP_") and k[5:].isdigit():
         hop = _last_hop(r)
-        return _http_status(int(k[5:]), (hop or {}).get("reason", ""), ev)
+        return _http_status(int(k[5:]), (hop or {}).get("reason", ""), ev,
+                            upstream=upstream, host=host, port=port, scheme=scheme)
     if k == "TIMEOUT":
         if after_redirect:
             return _Finding(
@@ -660,9 +843,11 @@ def _ran_summary(strip: list[dict], redirects: int) -> str:
 
 
 def build_verdict(results: list[LayerResult], evidence: list[Evidence] | None = None,
-                  target: Target | None = None) -> Verdict:
+                  target: Target | None = None, upstream: dict | None = None) -> Verdict:
     evidence = evidence or []
     host = target.host if target else "the host"
+    port = target.port if target else 443
+    scheme = target.scheme if target else "https"
     strip = _strip(results)
     notes = _notes(results)
 
@@ -682,8 +867,14 @@ def build_verdict(results: list[LayerResult], evidence: list[Evidence] | None = 
             why += "Components seen on the path: " + ", ".join(names) + "."
         return Verdict(ok=True, strip=strip, headline=head, why=why.strip(), notes=notes)
 
-    finding = _HANDLERS.get(failed.layer, _http)(failed, evidence, host)
+    if failed.layer == "tls":
+        finding = _tls(failed, evidence, host, port=port)
+    elif failed.layer == "http":
+        finding = _http(failed, evidence, host, upstream=upstream, port=port, scheme=scheme)
+    else:
+        finding = _HANDLERS.get(failed.layer, _http)(failed, evidence, host)
     return Verdict(
         ok=False, strip=strip, failed_layer=failed.layer, code=failed.error_kind,
         headline=finding.headline, why=finding.why, confidence=finding.confidence,
-        based_on=finding.based_on, next_checks=finding.checks, notes=notes)
+        based_on=finding.based_on, next_checks=finding.checks, notes=notes,
+        evidence=finding.evidence, likely_causes=finding.likely_causes, next_steps=finding.next_steps)

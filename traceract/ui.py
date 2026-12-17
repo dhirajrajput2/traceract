@@ -295,6 +295,12 @@ def render_in_front(console, evidence: list[Evidence], path_text: str | None, ht
     console.print()
 
 
+def _list_attr(obj, name: str) -> list:
+    """Stage 16 fields; Mock/legacy verdict pe safely khali list."""
+    value = getattr(obj, name, None)
+    return value if isinstance(value, list) else []
+
+
 def result_box(v, results: list[LayerResult], elapsed_ms: float | None = None) -> Panel:
     """Ek chhota box: kya hua, kitna pakka, agla kadam. Poori detail --details mein."""
     lines: list[Text] = []
@@ -314,6 +320,25 @@ def result_box(v, results: list[LayerResult], elapsed_ms: float | None = None) -
         lines.append(Text.assemble(("How sure about the cause: ", ""), (sure, CONF_STYLE.get(v.confidence or "", ""))))
         if v.why:
             lines.append(Text.assemble(("Why: ", "bold"), sanitize_text(first_sentence(v.why))))
+        evidence = _list_attr(v, "evidence")
+        causes = _list_attr(v, "likely_causes")
+        steps = _list_attr(v, "next_steps")
+        if evidence:
+            lines.append(Text("Evidence:", style="bold"))
+            for e in evidence[:4]:
+                lines.append(Text(f"  - {sanitize_text(str(e))}"))
+        if causes:
+            lines.append(Text("Likely causes:", style="bold"))
+            for c in causes[:3]:
+                lines.append(Text(f"  - {sanitize_text(str(c))}"))
+        if steps:
+            lines.append(Text("Next steps (read-only, run yourself):", style="bold"))
+            for i, st in enumerate(steps[:3], 1):
+                cmd = sanitize_text(str(st.get("command", ""))) if isinstance(st, dict) else sanitize_text(str(st))
+                expect = sanitize_text(str(st.get("expect", ""))) if isinstance(st, dict) else ""
+                lines.append(Text(f"  {i}. {cmd}"))
+                if expect:
+                    lines.append(Text(f"     expect: {expect}", style="dim"))
         if v.next_checks:
             lines.append(Text("Check next:", style="bold"))
             for i, step in enumerate(v.next_checks[:3], 1):

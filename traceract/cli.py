@@ -12,7 +12,7 @@ from dataclasses import asdict
 from rich.live import Live
 
 from .detect.engine import SignatureError, detect
-from .layers import tls_layer
+from .layers import tcp_layer, tls_layer
 from .pipeline import run_pipeline
 from .path import build_path, format_path
 from .render import console, render_evidence, render_path, render_result, render_verdict
@@ -58,6 +58,28 @@ def readable_file(text: str) -> str:
     return text
 
 
+def host_port(text: str) -> tuple[str, int]:
+    """argparse type for --upstream HOST:PORT (IPv6 as [addr]:port)."""
+    if text.startswith("["):
+        host, sep, rest = text[1:].partition("]")
+        if not sep or not rest.startswith(":"):
+            raise argparse.ArgumentTypeError(f"invalid upstream {text!r}: expected HOST:PORT")
+        port_text = rest[1:]
+    else:
+        host, sep, port_text = text.rpartition(":")
+        if not sep:
+            raise argparse.ArgumentTypeError(f"invalid upstream {text!r}: expected HOST:PORT")
+    if not host:
+        raise argparse.ArgumentTypeError(f"invalid upstream {text!r}: host is empty")
+    try:
+        port = int(port_text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"invalid upstream {text!r}: port must be a number") from None
+    if not 1 <= port <= 65535:
+        raise argparse.ArgumentTypeError(f"invalid upstream {text!r}: port must be between 1 and 65535")
+    return host, port
+
+
 def _build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="trace", description="Trace a request layer by layer.")
     p.add_argument("url", help="e.g. https://example.com or example.com:8443/path")
@@ -65,6 +87,8 @@ def _build_parser() -> argparse.ArgumentParser:
                    help=f"per-layer time budget in seconds, 0 < t <= {MAX_TIMEOUT:.0f} (default 5)")
     p.add_argument("--cafile", metavar="FILE", type=readable_file,
                    help="PEM CA bundle for TLS verification (private/enterprise CAs)")
+    p.add_argument("--upstream", metavar="HOST:PORT", type=host_port,
+                   help="TCP-check this upstream when the trace ends in HTTP 502 (run on the server)")
     p.add_argument("--report", metavar="FILE", help="save the full raw result as JSON")
     p.add_argument("--md", metavar="FILE", help="save a readable markdown report")
     p.add_argument("-d", "--details", action="store_true",
@@ -120,7 +144,11 @@ def _run(argv: list[str] | None = None) -> int:
         console.print(f"[yellow]detection skipped: {exc}[/yellow]")
     nodes = build_path(results, evidence)
     http_ran = any(r.layer == "http" for r in results)
-    verdict = build_verdict(results, evidence, target)
+    upstream = None
+    if args.upstream and any(r.layer == "http" and not r.ok and r.error_kind == "HTTP_502" for r in results):
+        up_host, up_port = args.upstream
+        upstream = tcp_layer.probe(up_host, up_port, args.timeout)
+    verdict = build_verdict(results, evidence, target, upstream=upstream)
 
     if args.details:
         console.print("[bold]DETAILS[/bold]  [dim](every layer, in full)[/dim]")
