@@ -98,6 +98,29 @@ class TcpTests(unittest.TestCase):
         self.assertLess(wall, 400, f"ek dead address ne timeout ko multiply kiya: {wall:.0f} ms")
         self.assertLessEqual(abs(r.duration_ms - wall), 80)
 
+    def test_socket_address_converts_ipv4_mapped_and_keeps_scoped_ipv6(self):
+        # C8: Windows pe AF_INET6 + ::ffff:127.0.0.1 => WinError 10049; IPv4 bana ke connect karo.
+        self.assertEqual(tcp_layer.socket_address("127.0.0.1"), (socket.AF_INET, "127.0.0.1"))
+        self.assertEqual(tcp_layer.socket_address("::1"), (socket.AF_INET6, "::1"))
+        self.assertEqual(tcp_layer.socket_address("::ffff:127.0.0.1"), (socket.AF_INET, "127.0.0.1"))
+        self.assertEqual(tcp_layer.socket_address("fe80::1%eth0"), (socket.AF_INET6, "fe80::1%eth0"))
+
+    def test_ipv4_mapped_address_connects_to_the_ipv4_listener(self):
+        srv = socket.socket(); srv.bind(("127.0.0.1", 0)); srv.listen(1)
+        t = parse_target(f"http://[::ffff:127.0.0.1]:{srv.getsockname()[1]}/")
+        try:
+            r = tcp_layer.run(t, 5, prior=[dns_with("::ffff:127.0.0.1")])
+        finally:
+            srv.close()
+        self.assertTrue(r.ok, r.error)
+        self.assertEqual(r.data["connected_ip"], "::ffff:127.0.0.1")
+
+    def test_is_ip_literal(self):
+        for value in ("127.0.0.1", "::1", "::ffff:127.0.0.1", "fe80::1%eth0"):
+            self.assertTrue(tcp_layer.is_ip_literal(value), value)
+        for value in ("example.com", "127.0.0.1.example", ""):
+            self.assertFalse(tcp_layer.is_ip_literal(value), value)
+
     def test_no_dns_result(self):
         r = tcp_layer.run(parse_target("example.com"), 2, prior=[])
         self.assertEqual(r.error_kind, "NO_ADDRESS")

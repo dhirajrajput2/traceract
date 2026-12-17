@@ -91,6 +91,73 @@ class CliTests(unittest.TestCase):
         self.assertIn("boom", err)
         self.assertNotIn("Traceback", err)
 
+    def test_missing_cafile_is_a_clean_input_error(self):
+        # C1: --cafile file na ho to exit 2 + saaf message, TLS layer tak nahi jaata.
+        missing = os.path.join(tempfile.mkdtemp(), "no-such-ca.pem")
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), self.assertRaises(SystemExit) as caught:
+            cli._build_parser().parse_args([self.url, "--cafile", missing])
+        self.assertEqual(caught.exception.code, 2)
+        self.assertIn("CA bundle not found", err.getvalue())
+        self.assertNotIn("Traceback", err.getvalue())
+
+    def test_unusable_cafile_content_is_a_clean_input_error(self):
+        # C1: khali/galat PEM pehle "internal error ... this is a bug" ban jaata tha. Ab exit 2 + saaf message.
+        d = tempfile.mkdtemp()
+        for name, content in (("empty", ""), ("text", "this is not a certificate\n")):
+            with self.subTest(cafile=name):
+                bad = os.path.join(d, f"{name}.pem")
+                with open(bad, "w", encoding="utf-8") as f:
+                    f.write(content)
+                err = io.StringIO()
+                with contextlib.redirect_stderr(err), self.assertRaises(SystemExit) as caught:
+                    cli.main([self.url, "--no-anim", "--cafile", bad])
+                self.assertEqual(caught.exception.code, 2)
+                message = err.getvalue()
+                self.assertIn("--cafile", message)
+                self.assertIn(bad, message)
+                self.assertNotIn("this is a bug in traceract", message)
+                self.assertNotIn("Traceback", message)
+
+    def test_cafile_is_passed_to_tls_and_http_only(self):
+        # C1: CLI flag pipeline se layers tak pahunchni chahiye; dns/tcp ko cafile ka matlab nahi.
+        from traceract import pipeline
+        from traceract.models import LayerResult
+        seen = {}
+
+        def layer(name):
+            def run(target, timeout=5.0, prior=None, cafile="absent"):
+                seen[name] = cafile
+                return LayerResult(layer=name, ok=True, data={})
+            return run
+
+        fake = [(name, layer(name)) for name in ("dns", "tcp", "tls", "http")]
+        d = tempfile.mkdtemp()
+        cafile = os.path.join(d, "ca.pem")
+        with open(cafile, "w", encoding="utf-8") as f:
+            f.write("")
+        with mock.patch.object(pipeline, "LAYERS", fake):
+            pipeline.run_pipeline(cli.parse_target(self.url), timeout=1, cafile=cafile)
+        self.assertEqual(seen, {"dns": "absent", "tcp": "absent", "tls": cafile, "http": cafile})
+
+    def test_url_userinfo_is_not_written_to_json_or_markdown(self):
+        # C7: --report/--md mein `user:secret@` persist nahi hona chahiye.
+        d = tempfile.mkdtemp()
+        report, md = os.path.join(d, "r.json"), os.path.join(d, "r.md")
+        url = self.url.replace("http://", "http://user:secret@")
+        code, out, err = run_cli(url, "--no-anim", "--details", "--report", report, "--md", md)
+        self.assertEqual((code, err), (0, ""))
+        with open(report, encoding="utf-8") as f:
+            json_text = f.read()
+        with open(md, encoding="utf-8") as f:
+            md_text = f.read()
+        for name, text in (("stdout", out), ("json", json_text), ("markdown", md_text)):
+            with self.subTest(path=name):
+                self.assertNotIn("secret", text)
+        payload = json.loads(json_text)
+        self.assertEqual(payload["target"]["host"], "127.0.0.1")
+        self.assertNotIn("user:", payload["target"]["original"])
+
 
 class ErrorOutputSanitizationTests(unittest.TestCase):
     """F7: error messages bhi terminal boundary hain -- ESC/BEL/OSC kabhi raw stderr pe na jaayein.

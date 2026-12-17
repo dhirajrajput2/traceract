@@ -42,16 +42,26 @@ class SignatureError(Exception):
 def _check_rule(rule: dict, where: str) -> dict:
     if not isinstance(rule, dict):
         raise SignatureError(f"{where}: rule must be a mapping")
-    if rule.get("source") not in SOURCES:
-        raise SignatureError(f"{where}: unknown source {rule.get('source')!r} (allowed: {sorted(SOURCES)})")
-    if rule.get("confidence") not in CONFIDENCE_RANK:
-        raise SignatureError(f"{where}: confidence must be high/medium/low, got {rule.get('confidence')!r}")
-    if rule.get("seen") not in SEEN:
-        raise SignatureError(f"{where}: 'seen' must be live or docs, got {rule.get('seen')!r}")
-    if "role" in rule and rule["role"] not in ROLES:
+    source = rule.get("source")
+    if not isinstance(source, str) or source not in SOURCES:
+        raise SignatureError(f"{where}: unknown source {source!r} (allowed: {sorted(SOURCES)})")
+    confidence = rule.get("confidence")
+    if not isinstance(confidence, str) or confidence not in CONFIDENCE_RANK:
+        raise SignatureError(f"{where}: confidence must be high/medium/low, got {confidence!r}")
+    seen = rule.get("seen")
+    if not isinstance(seen, str) or seen not in SEEN:
+        raise SignatureError(f"{where}: 'seen' must be live or docs, got {seen!r}")
+    if "role" in rule and (not isinstance(rule["role"], str) or rule["role"] not in ROLES):
         raise SignatureError(f"{where}: unknown role {rule['role']!r}")
-    if rule["source"] in ("http.header", "http.cookie") and not rule.get("name"):
-        raise SignatureError(f"{where}: {rule['source']} rule needs 'name'")
+    # C5: YAML list/int yahan aaya toh `re.compile`/matching TypeError deta tha, CLI ke haath mein traceback.
+    for field in ("name", "regex"):
+        if field in rule and not isinstance(rule[field], str):
+            raise SignatureError(f"{where}: '{field}' must be a string, got {rule[field]!r}")
+    if source in ("http.header", "http.cookie") and not rule.get("name"):
+        raise SignatureError(f"{where}: {source} rule needs 'name'")
+    if source == "http.body" and not rule.get("regex"):
+        # regex ke bina match ka matlab hi nahi; pehle yeh engine.py ke `_signal` mein KeyError banta tha.
+        raise SignatureError(f"{where}: http.body rule needs 'regex'")
     compiled = dict(rule)
     try:
         compiled["_name_re"] = re.compile(rule["name"], re.I) if rule.get("name") else None
@@ -71,15 +81,24 @@ def load_signatures(directory: Path | str | None = None) -> list[dict]:
     for path in files:
         try:
             doc = yaml.safe_load(path.read_text(encoding="utf-8"))
+        except UnicodeDecodeError as exc:
+            # C5: UTF-8 ke bahar bytes pe pehle UnicodeDecodeError traceback banta tha, SignatureError nahi.
+            raise SignatureError(f"{path.name}: not valid UTF-8 ({exc.reason} at byte {exc.start})") from None
         except yaml.YAMLError as exc:
             raise SignatureError(f"{path.name}: invalid YAML ({exc})") from None
-        if not isinstance(doc, dict) or not doc.get("component") or not doc.get("rules"):
+        if not isinstance(doc, dict):
+            raise SignatureError(f"{path.name}: YAML must be a mapping with 'component' and 'rules'")
+        component = doc.get("component")
+        if not isinstance(component, str) or not component.strip():
+            raise SignatureError(f"{path.name}: 'component' must be a non-empty string, got {component!r}")
+        rules_doc = doc.get("rules")
+        if not isinstance(rules_doc, list) or not rules_doc:
             raise SignatureError(f"{path.name}: needs 'component' and a non-empty 'rules' list")
         role = doc.get("role", "origin")
-        if role not in ROLES:
+        if not isinstance(role, str) or role not in ROLES:
             raise SignatureError(f"{path.name}: unknown role {role!r}")
-        rules = [_check_rule(r, f"{path.name} rule {i + 1}") for i, r in enumerate(doc["rules"])]
-        sigs.append({"component": doc["component"], "role": role, "rules": rules, "file": path.name})
+        rules = [_check_rule(r, f"{path.name} rule {i + 1}") for i, r in enumerate(rules_doc)]
+        sigs.append({"component": component, "role": role, "rules": rules, "file": path.name})
     return sigs
 
 

@@ -261,6 +261,69 @@ class SignatureFileTests(unittest.TestCase):
         with self.assertRaisesRegex(SignatureError, "invalid YAML"):
             load_signatures(d)
 
+    # Stage 15 C5: bad types/bytes CLI traceback nahi, file ka naam ke saath SignatureError.
+    def write_bytes(self, data):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        Path(tmp.name, "bad.yaml").write_bytes(data)
+        return tmp.name
+
+    def test_non_utf8_file_is_a_clean_signature_error(self):
+        d = self.write_bytes(b"component: caf\xe9\nrules: []\n")
+        with self.assertRaisesRegex(SignatureError, "bad.yaml.*UTF-8"):
+            load_signatures(d)
+
+    def test_list_valued_role_is_rejected(self):
+        d = self.write("component: x\nrole: [cdn]\nrules:\n"
+                       "  - {source: http.header, name: a, confidence: high, seen: docs}\n")
+        with self.assertRaisesRegex(SignatureError, "bad.yaml.*role"):
+            load_signatures(d)
+
+    def test_list_valued_confidence_is_rejected(self):
+        d = self.write("component: x\nrules:\n"
+                       "  - {source: http.header, name: a, confidence: [high], seen: docs}\n")
+        with self.assertRaisesRegex(SignatureError, "bad.yaml.*confidence"):
+            load_signatures(d)
+
+    def test_list_valued_source_is_rejected(self):
+        d = self.write("component: x\nrules:\n"
+                       "  - {source: [http.header], name: a, confidence: high, seen: docs}\n")
+        with self.assertRaisesRegex(SignatureError, "bad.yaml.*unknown source"):
+            load_signatures(d)
+
+    def test_non_string_name_is_rejected(self):
+        d = self.write("component: x\nrules:\n"
+                       "  - {source: http.header, name: 1, confidence: high, seen: docs}\n")
+        with self.assertRaisesRegex(SignatureError, "bad.yaml.*'name' must be a string"):
+            load_signatures(d)
+
+    def test_non_string_component_is_rejected(self):
+        d = self.write("component: 5\nrules:\n"
+                       "  - {source: http.header, name: a, confidence: high, seen: docs}\n")
+        with self.assertRaisesRegex(SignatureError, "bad.yaml.*'component' must be a non-empty string"):
+            load_signatures(d)
+
+    def test_rules_must_be_a_list(self):
+        d = self.write("component: x\nrules: 5\n")
+        with self.assertRaisesRegex(SignatureError, "bad.yaml.*'rules' list"):
+            load_signatures(d)
+
+    def test_http_body_rule_needs_a_regex(self):
+        d = self.write("component: x\nrules:\n  - {source: http.body, confidence: high, seen: docs}\n")
+        with self.assertRaisesRegex(SignatureError, "bad.yaml.*http.body.*regex"):
+            load_signatures(d)
+
+    def test_http_body_rule_with_a_regex_still_works(self):
+        d = self.write("component: x\nrules:\n"
+                       "  - {source: http.body, regex: 'acme', confidence: docs, seen: docs}\n")
+        # confidence pehle hi reject ho jaata hai; sahi file se match chalta hai.
+        with self.assertRaisesRegex(SignatureError, "confidence"):
+            load_signatures(d)
+        d2 = self.write("component: x\nrules:\n"
+                        "  - {source: http.body, regex: 'acme', confidence: low, seen: docs, note: test}\n")
+        ev = detect([http(hop([], body="hello acme"))], signatures=load_signatures(d2))
+        self.assertEqual(ev[0].raw, "acme")
+
     def test_new_signature_is_just_a_file_no_code_change(self):
         d = self.write("component: acme-cdn\nrole: cdn\nrules:\n"
                        "  - {source: http.header, name: x-acme, confidence: high, seen: docs}\n")

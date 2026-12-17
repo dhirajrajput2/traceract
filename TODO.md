@@ -1,12 +1,16 @@
 # TODO
 
 > Actionable task list. Detailed findings: [`docs/audits/technical-audit.md`](docs/audits/technical-audit.md).
-> Live fix state: [`docs/audits/stage-14-status.md`](docs/audits/stage-14-status.md).
+> Live fix state: [`docs/audits/stage-15-status.md`](docs/audits/stage-15-status.md).
 > Staged plan: [`ROADMAP.md`](ROADMAP.md).
+>
+> **Current state:** Stage 15 is implementation-complete (11/11 findings, 338 tests OK, independent-review
+> remediation applied 2026-12-17) but **not committed**; commit and push need explicit approval. Do not start
+> Stage 16 before that.
 >
 > Checkbox legend: `[ ]` not started · `[~]` in progress · `[!]` blocked · `[x]` completed.
 > Do not check a box unless the change landed **and** its tests passed in a session you can point to.
-> Update `docs/audits/stage-14-status.md` in the same change set as any completed box.
+> Update the live stage status file in the same change set as any completed box.
 
 ---
 
@@ -14,7 +18,7 @@
 
 ### B2 — Trailing-dot hostnames (start first)
 - [x] `parse_target` strips a single trailing dot from `host` (and any subdomain form) after `parts.hostname`.
-- [x] `Target.original` still shows exactly what the user typed.
+- [x] `Target.original` still shows what the user typed, except URL userinfo dropped in Stage 15 (C7).
 - [x] SNI and `Host` use the normalized host.
 - [x] Tests: `https://www.python.org.`, `http://localhost.:PORT/`, IPv6 unaffected.
 - [x] Manual check: `trace "https://www.python.org." --no-anim` matches `curl`.
@@ -84,23 +88,32 @@
 - [x] Audit acceptance criteria §G4 items 1–6 verified (repro script in this session). Item 7: Windows suite
       passed; POSIX and a wheel rebuild were not run here (packaging untouched, package-data test still green).
 - [x] README limits reconciled where Stage 14 changed behaviour (B1/B2/B3/B4/B5/B6).
-- [x] No commit/push yet; wait for explicit approval.
+- [x] Committed and pushed as `6e4763d` (`Fix Stage 14 correctness and security issues`), with explicit approval.
+
+Stage 14 is complete. Durable record: [`docs/audits/stage-14-status.md`](docs/audits/stage-14-status.md).
 
 ---
 
-## Stage 15 — Accuracy and communication
-- [ ] C1: `--cafile`, CA-bundle fallback, chain display (3.13+), honest TLS headline.
+## Stage 15 — Accuracy and communication (implementation complete, awaiting commit approval)
+
+Live state and per-fix record: [`docs/audits/stage-15-status.md`](docs/audits/stage-15-status.md).
+- [x] C1: `--cafile` (missing/empty/invalid/unreadable PEM = clean exit-2 input error, no fallback), optional
+  public-bundle check on verify codes 20/21, chain display (3.13+), honest TLS headline.
 - [x] C2: 3xx without usable `Location` / unsupported scheme is not “ALL GOOD”. (done in Stage 14 as part of B1)
-- [ ] C3: skipped-layer reason from layer data (IP target says “already an IP address”).
-- [ ] C4: `sni_sent` is `None` for IP literals; render “none (IP target)”.
-- [ ] C5: signature loader validates types/encoding and requires `regex` for `http.body`.
-- [ ] C6: IPv6 report heading via `Target.url`; decide query handling.
-- [ ] C7: redact userinfo from `--report` JSON (or document explicitly).
-- [ ] C8: scoped IPv6 (`%25`) and IPv4-mapped IPv6.
-- [ ] C9: platform-aware next-step commands.
-- [ ] C10: gzip/deflate body snippets.
-- [ ] C11: redirect-target `TIMEOUT`/`RESET`/`EMPTY_RESPONSE` wording.
-- [ ] C12: reject hostnames with whitespace/control characters.
+- [x] C3: skipped-layer reason from layer data (IP target says “already an IP address”).
+- [x] C4: `sni_sent` is `None` for IP literals; render “none (IP target)”; IP literals still verify against
+  their IP SAN (no `server_hostname=None`).
+- [x] C5: signature loader validates types/encoding and requires `regex` for `http.body`.
+- [x] C6: IPv6 report heading via `Target.authority`; query kept out of the heading (documented).
+- [x] C7: userinfo dropped from the serialized target and all reports.
+- [x] C8: scoped IPv6 (`%25`) and IPv4-mapped IPv6.
+- [x] C9: platform-aware next-step commands.
+- [x] C10: gzip/deflate body snippets (bounded, with a note for unknown and stacked encodings).
+- [x] C11: redirect-target `TIMEOUT`/`RESET`/`EMPTY_RESPONSE` wording.
+- [x] C12: reject hostnames with whitespace/control characters.
+
+Verification: full suite `Ran 338 tests, OK`; `compileall` and `git diff --check` clean. **Not committed or
+pushed** — commit requires explicit approval. POSIX and wheel verification were not performed for this stage.
 
 ---
 
@@ -132,5 +145,5 @@
 
 ## Documentation maintenance
 - [ ] Keep `docs/audits/technical-audit.md` complete; append dated notes, never delete findings.
-- [ ] Keep `docs/audits/stage-14-status.md` current after every fix.
-- [ ] Keep this file’s checkboxes in sync with the status file.
+- [ ] Keep `docs/audits/stage-15-status.md` current after every fix; keep the Stage 14 record intact.
+- [ ] Keep this file’s checkboxes in sync with the live status file.

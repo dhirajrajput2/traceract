@@ -1,13 +1,18 @@
 # Traceract — Technical Audit
 
-> **Status:** Audit complete. Implementation has **not** started.
+> **Status:** Audit complete. **Stage 14 implemented and committed** (`6e4763d`); **Stage 15 implemented and
+> verified but not committed** (338 tests, OK — awaiting approval after 2026-12-17 remediation; see
+> `stage-15-status.md`).
 > **Document control:** created 2026-12-15; baseline commit `7600a8a` (`main`); repository
 > `C:\Users\Deigh\Downloads\Dhiraj\traceract\traceract`.
-> **Companion documents:** [`stage-14-status.md`](stage-14-status.md) (live implementation state),
+> **Companion documents:** [`stage-15-status.md`](stage-15-status.md) (live Stage 15 state),
+> [`stage-14-status.md`](stage-14-status.md) (Stage 14 completion record),
 > [`../../ROADMAP.md`](../../ROADMAP.md) (staged plan), [`../../TODO.md`](../../TODO.md) (actionable tasks).
 >
 > This document is the persistent source of truth for the audit. It must remain complete even if the
 > original conversation is lost. Do not shorten findings when editing it; append dated notes instead.
+> **2026-12-16 update:** Stage 14 (B1–B6 plus remediation F1/F2/F4/F7) is complete; full suite
+> `Ran 277 tests`, `OK`. C2 was resolved as part of B1. The findings below are kept as history.
 
 ---
 
@@ -63,6 +68,10 @@ reproduction is recorded in the finding and in Appendix H.
 
 **Important:** the existing suite passes **despite** the bugs documented below. Those bugs are not
 covered by the current tests. No claim is made that the planned regression tests have been written or run.
+
+> **2026-12-16 note:** this table is the *audit baseline* (commit `7600a8a`, 209 tests). After Stage 14 the
+> suite is **277 tests, OK**; see [`stage-14-status.md`](stage-14-status.md) for per-fix commands and results.
+> POSIX and a wheel rebuild were not performed in the Stage 14 session and are not claimed.
 
 ### 0.4 Audit-era environment caveat
 
@@ -143,10 +152,11 @@ and must be preserved.
 ## B. Critical confirmed bugs (Stage 14 scope)
 
 Stage 14 is defined as B1–B6. Each finding below includes reproduction evidence, impact, fix, affected
-files, and acceptance criteria. All six are **NOT STARTED**.
+files, and acceptance criteria. All six are **COMPLETED** (plus remediation F1/F2/F4/F7).
 
-> **Status note (2026-12-15):** live state lives in [`stage-14-status.md`](stage-14-status.md). B1, B3 and
-> B4 are `COMPLETED` there; the text below is the original audit record and is not rewritten.
+> **Status note (2026-12-16):** Stage 14 is complete and committed as `6e4763d`; the live record is
+> [`stage-14-status.md`](stage-14-status.md). The text below is the original audit record and is not
+> rewritten.
 
 ### B1. A remote `Location` header can crash the CLI with a traceback — Critical
 
@@ -389,8 +399,9 @@ internal-error message. Add CLI tests.
 
 ## C. High-priority accuracy / robustness improvements
 
-These are confirmed gaps or design limitations that are not part of the six Stage 14 fixes. They are
-scheduled for Stage 15 unless noted.
+These are confirmed gaps or design limitations that are not part of the six Stage 14 fixes. All of them are
+resolved in Stage 15 unless the individual finding says otherwise; each section keeps the original reproduction
+and ends with the implemented decision.
 
 ### C1. TLS verdict can disagree with browsers; no chain visibility, no `--cafile`
 
@@ -418,6 +429,30 @@ browser" to next checks.
 
 **Affected files:** `traceract/layers/tls_layer.py`, `traceract/cli.py`, `traceract/verdict.py:211-219`,
 `README.md`, `tests/test_tls.py`.
+
+> **Resolved in Stage 15 (2026-12-16).** `--cafile FILE` is now a CLI option (a missing file is exit 2 with a
+> clean message) and is passed to the TLS and HTTP layers only. On verify codes 20/21 without `--cafile`, if the
+> optional `certifi` bundle is importable, one extra handshake tests it and records `public_bundle_ok`; the verdict
+> then separates "the served chain is fine" from "this machine's trust store cannot build it" at medium confidence,
+> and the headline is "TLS verification failed for this client" with a browser comparison and `--cafile` in the next
+> checks. On Python 3.13+ the served chain is shown via `get_unverified_chain()`; on 3.12 `chain_api` is false and
+> the output says the chain is unavailable instead of implying it is complete. No insecure-TLS switch was added.
+> The original observation was environment-dependent and was not reproduced in this session. See
+> `stage-15-status.md` §4 (C1).
+>
+> **Remediation after independent review (2026-12-17).** The initial `--cafile` validation only checked that the
+> file existed: an empty, malformed or non-PEM bundle reached `ssl.create_default_context(cafile=...)` inside the
+> layers and escaped as `ssl.SSLError`, which the CLI reported as an internal bug (exit 1). `--cafile` is now
+> validated by `tls_layer.check_cafile()` (which calls `tls_layer.load_verify_context()`) when options are parsed,
+> so a missing/empty/unreadable/non-PEM file is a clean `trace: error: argument --cafile: ...` with exit 2 naming
+> the file. The layers still guard the same path for direct API callers and return a normal `BAD_CAFILE` failure
+> (with its own verdict in `tls` and `http`), never a traceback and never a silent fallback to the system store.
+> Verify-on contexts stay `check_hostname=True`; invalid bundles are rejected, not ignored. Tests:
+> `tests.test_tls.TlsTests.test_unusable_cafile_is_a_clean_layer_error_not_a_crash`,
+> `test_check_cafile_accepts_a_real_bundle_and_rejects_a_bad_one`, `test_unreadable_cafile_is_a_clean_error`,
+> `tests.test_http.HttpsTests.test_unusable_cafile_is_a_layer_error_not_a_crash`,
+> `tests.test_cli.CliTests.test_unusable_cafile_content_is_a_clean_input_error`,
+> `tests.test_verdict.BadCafileVerdictTests`, `tests.test_verdict.Coverage` (`BAD_CAFILE`).
 
 ### C2. 3xx without `Location`, or with an unsupported scheme, is reported as "ALL GOOD"
 
@@ -450,6 +485,10 @@ reports.
 **Fix:** use `data["reason"]` from the layer when present, with a per-layer fallback.
 **Affected files:** `verdict.py:509-521`, `tests/test_verdict.py`, `tests/test_ui.py`.
 
+> **Resolved in Stage 15 (2026-12-16).** `_strip()` carries each skipped layer's `data["reason"]`; the verdict
+> prints `DNS skipped: <reason>` with the fallback "not needed on this path", and the Markdown layer table uses the
+> same reason (no more "1 address(es)" for an IP target). Tests: `tests.test_verdict`, `tests.test_path_report`.
+
 ### C4. `sni_sent` is false for IP literals (and `host_is_ip` is unused)
 
 Confirmed: for `https://127.0.0.1:...`, the result says `sni_sent: 127.0.0.1` and `--details` prints
@@ -457,9 +496,29 @@ Confirmed: for `https://127.0.0.1:...`, the result says `sni_sent: 127.0.0.1` an
 (`tls_layer.py:132`) but never uses it; the comment at `:139` claims SNI is not sent for IPs, but the code
 relies on Python's implicit behaviour.
 
-**Fix:** `server_hostname=None if host_is_ip else host`; set `sni_sent` to `None` and render
-"none (IP target)".
-**Affected files:** `tls_layer.py:132-150`, `:186`, `render.py:61`, tests.
+**Fix (corrected 2026-12-17):** keep passing the target host as `server_hostname` for IP literals too (OpenSSL
+already sends no SNI for an IP address, and `server_hostname=None` breaks `check_hostname=True` contexts with
+`ValueError`); set `sni_sent` to `None` and render "none (IP target)". Do **not** pass `server_hostname=None` for
+IP literals.
+**Affected files:** `tls_layer.py:132-150`, `:186`, `render.py:61`, `http_layer.py`, tests.
+
+> **Resolved in Stage 15 (2026-12-16, corrected 2026-12-17).** The original fix passed
+> `server_hostname=None` for IP literals. That was wrong: with `check_hostname=True` (all verifying contexts)
+> Python raises `ValueError: check_hostname requires server_hostname`, so IP-literal HTTPS targets could not
+> verify a valid IP-SAN certificate at all (TLS reported `VERIFY_INCONCLUSIVE` "network problem"; HTTP reported
+> a raw `ValueError`). Passing `None` was also unnecessary for the SNI goal: CPython/OpenSSL already send no SNI
+> extension for an IP address.
+>
+> The corrected fix (`tls_layer.server_name()`, used by both `tls_layer._handshake` and `http_layer._fetch`) passes
+> the **IP literal itself** as `server_hostname` (an IPv6 zone id is stripped, since the zone is local routing,
+> not certificate identity). `check_hostname` stays enabled and the certificate is verified against its IP SAN
+> (`X509_VERIFY_PARAM_set1_ip_asc`); no SNI is sent (RFC 6066) and the server-side callback sees `None`;
+> `sni_sent` is `None` and `--details` prints `sni none (IP target)`. The C1 public-bundle retry uses the same
+> handshake, so it works for IP targets too. DNS hostnames (including trailing-dot normalization) still send SNI.
+> Tests: `tests.test_tls.TlsTests.test_ip_literal_verifies_its_ip_san`,
+> `test_ip_literal_sends_no_sni_and_reports_none` (now asserts `HOSTNAME_MISMATCH`, not a network verdict),
+> `test_public_bundle_fallback_also_verifies_ip_targets`, `tests.test_tls.ServerNameTests`,
+> `tests.test_http.HttpsTests.test_https_to_an_ip_literal_verifies_its_ip_san`. See `stage-15-status.md` §4 (C4).
 
 ### C5. Signature loader crashes on malformed YAML and on `http.body` without `regex`
 
@@ -479,6 +538,11 @@ should be a clean `SignatureError` naming the file.
 `http.body`, catch `UnicodeDecodeError` and wrap it, add `tests/test_engine.py`.
 **Affected files:** `engine.py:42-83`, `cli.py:64-68`, `tests/test_engine.py`.
 
+> **Resolved in Stage 15 (2026-12-16).** The loader now raises `SignatureError` naming the file for: non-UTF-8
+> bytes, a non-mapping document, a non-string/empty `component`, non-list/empty `rules`, list-typed
+> `source`/`confidence`/`seen`/`role`, non-string `name`/`regex`, and `http.body` without `regex`. Tests live in
+> `tests/test_detect.py` (`SignatureFileTests`) next to the existing signature tests.
+
 ### C6. IPv6 report heading is malformed and the query is dropped
 
 Confirmed: `to_markdown` builds `target.scheme://target.host:port...` by hand (`report.py:48`), so
@@ -489,6 +553,10 @@ Confirmed: `to_markdown` builds `target.scheme://target.host:port...` by hand (`
 **Fix:** use `target.url` (or `Target.authority`) in the heading; add an IPv6 report test.
 **Affected files:** `report.py:45-49`, `tests/test_path_report.py`.
 
+> **Resolved in Stage 15 (2026-12-16).** The heading is built from `Target.authority`, so
+> `http://[::1]:8080/a` renders correctly. The query string is deliberately left out of the heading; it stays in the
+> JSON `target.query` and in hop URLs, and README "Privacy" documents this.
+
 ### C7. `--report` JSON stores credentials from the URL
 
 Confirmed: `Target.original` is `raw.strip()` (`target.py:67`) and is serialized (`cli.py:94`), so
@@ -498,6 +566,11 @@ credentials. The README warns about tokens in redirect URLs (`README.md:197`) bu
 **Fix:** strip or redact userinfo in `original` (keep `scheme/host/port/path/query`), or document it
 explicitly; add a test.
 **Affected files:** `target.py:66-75`, `report.py`, `README.md`.
+
+> **Resolved in Stage 15 (2026-12-16).** Userinfo is removed from `Target.original` (scheme/host/port/path/query are
+> unchanged) and therefore from the JSON `target` and the Markdown heading; the tool never used those credentials.
+> End-to-end tests assert `secret` is absent from stdout, JSON and Markdown. Redirect URLs are still kept as-is and
+> documented.
 
 ### C8. IPv6 edge cases fail on Windows
 
@@ -514,6 +587,11 @@ Confirmed:
 `socket.getaddrinfo` for all connects.
 **Affected files:** `target.py`, `tcp_layer.py`, `tls_layer.py:134`, `http_layer.py:69`.
 
+> **Resolved in Stage 15 (2026-12-16).** `parse_target` decodes an RFC 6874 `%25` zone id for the socket while
+> `Target.host` keeps the decoded form used by all layers. Address family selection is centralized in
+> `tcp_layer.socket_address()`: IPv4-mapped IPv6 connects as IPv4, scoped IPv6 stays `AF_INET6`. TLS and HTTP
+> (including redirect hops) use the same helper.
+
 ### C9. Next-step commands are Windows-only
 
 `verdict.py` hardcodes `Resolve-DnsName`, `tracert`, `curl.exe`, and `(WSL)` (`:87`, `:96`, `:104`, `:147`,
@@ -521,6 +599,10 @@ Confirmed:
 
 **Fix:** generate commands from `sys.platform` (or provide both variants in one line).
 **Affected files:** `verdict.py`, tests.
+
+> **Resolved in Stage 15 (2026-12-16).** All next-step commands come from helpers that read `sys.platform`:
+> Windows gets `Resolve-DnsName`, `tracert`, `curl.exe`; Linux/macOS get `dig`, `traceroute`, `curl`. Tests patch
+> the platform and assert that neither set leaks into the other. The `(WSL)` shorthand is gone.
 
 ### C10. Gzip/brotli bodies become mojibake snippets
 
@@ -532,12 +614,21 @@ replacement.
 the snippet and note it.
 **Affected files:** `http_layer.py:92-104`, tests.
 
+> **Resolved in Stage 15 (2026-12-16).** `gzip` (and `x-gzip`) and both zlib-wrapped and raw `deflate` are decoded
+> before UTF-8, capped with `decompressobj(..., max_length)` at the existing 2 KB limit so a decompression bomb is
+> bounded. Unknown encodings (for example `br`) skip the snippet and record a `body_note` that is shown in
+> `--details` and the Markdown report.
+
 ### C11. Redirect-target timeouts are not labelled as redirect failures
 
 `verdict._http` labels `REFUSED`/`UNREACHABLE`/`HANDSHAKE_FAILED` as "failed while following a redirect"
 (`verdict.py:466-469`), but `TIMEOUT`/`RESET`/`EMPTY_RESPONSE` after a redirect use the generic first-hop
 text. Add a `len(hops) > 1` check and a "the redirect target ..." sentence.
 **Affected files:** `verdict.py:416-470`, `tests/test_verdict.py`.
+
+> **Resolved in Stage 15 (2026-12-16).** `TIMEOUT`/`RESET`/`EMPTY_RESPONSE` after an answered hop now say "redirect
+> target" and explain that the first hop answered. A first-hop failure is no longer labelled "while following a
+> redirect"; it gets its own "first hop failed before an HTTP response" wording.
 
 ### C12. `parse_target` accepts hosts with spaces and other invalid characters
 
@@ -547,6 +638,10 @@ encodes the space). Browsers reject this.
 **Fix:** validate host characters (or at least reject whitespace/control chars) and normalize IDNA
 consistently.
 **Affected files:** `target.py:40-64`, `tests/test_target.py`.
+
+> **Resolved in Stage 15 (2026-12-16).** `parse_target` rejects whitespace and C0/C1 control characters (including
+> ESC and DEL) with a clean `TargetError` that the CLI prints with exit 2. Full IDNA label validation was not added:
+> clearly invalid labels still fall through to DNS, but they can no longer inject spaces or terminal control bytes.
 
 ---
 
@@ -574,6 +669,9 @@ consistently.
   (B5).
 - `README.md:196` says cookie values are never stored; false for the `;` case (B3).
 - `AGENTS.md` "one consistent total time" is true only for the header/box, not the layer table (B5).
+
+> **2026-12-16 note:** the README/AGENTS drift listed here was reconciled in Stage 14 (B5) and again in the
+> Stage 15 documentation sync. The original finding is kept as history.
 
 ### D3. Report detail for skipped DNS
 
@@ -702,13 +800,15 @@ Windows ACLs apply instead).
 5. Duration accounting + TCP stop-after-first-success (B5, partial).
 6. CLI validation and guarded file writes (B6).
 
-**Stage 15 — accuracy/communication (P1/P2, ~1–2 days)**
-1. TLS `--cafile`, optional bundled CA fallback, chain display on 3.13+, honest headline (C1).
-2. 3xx/unsupported-scheme handling (C2).
-3. Skip reason (C3), `sni_sent` (C4), IPv6 report heading (C6).
+**Stage 15 — accuracy/communication (P1/P2)** — **IMPLEMENTED, NOT COMMITTED (remediated 2026-12-17, awaiting approval)**
+1. TLS `--cafile` (invalid bundle = clean input error, exit 2), optional bundled CA fallback, chain display on
+   3.13+, honest headline (C1).
+2. ~~3xx/unsupported-scheme handling (C2).~~ **Resolved in Stage 14 as part of B1.**
+3. Skip reason (C3), `sni_sent` (C4; corrected: IP targets keep IP-SAN verification and send no SNI), IPv6
+   report heading (C6).
 4. Signature loader validation (C5), userinfo redaction (C7).
-5. Platform-aware next steps (C9), gzip snippets (C10), redirect-timeout wording (C11), host validation
-   (C12), IPv6 edge cases (C8).
+5. Platform-aware next steps (C9), gzip snippets (C10; stacked encodings reported, not decoded), redirect-timeout
+   wording (C11), host validation (C12), IPv6 edge cases (C8).
 
 **Stage 16 — performance (P2, ~2–3 days)**
 1. A/AAAA in parallel; NS walk bounded by the layer budget; stop NS walk on NXDOMAIN/timeout.
@@ -932,7 +1032,8 @@ IPv4-mapped [::ffff:127.0.0.1]: OSError [WinError 10049] ... not valid in its co
 - **Do not delete findings.** If a finding is fixed, change its status and add a dated note with the commit
   and test result; keep the original description.
 - **Do not mark a fix complete** until the regression tests exist and the full suite passes.
-- **Record exact commands and results** in [`stage-14-status.md`](stage-14-status.md), not only in chat.
+- **Record exact commands and results** in the live stage status file
+  ([`stage-15-status.md`](stage-15-status.md) for Stage 15), not only in chat.
 - **C1 is environment-dependent.** Do not describe it as a deterministic bug without a fresh reproduction.
 - **This audit is read-only history.** Implementation decisions should be recorded in the status file and
   `ROADMAP.md`, with links back here.

@@ -12,6 +12,7 @@ packet loss bhi ho sakta hai). Isliye message mein "likely" likha hai.
 from __future__ import annotations
 
 import errno
+import ipaddress
 import socket
 import time
 
@@ -40,13 +41,38 @@ def _ms(start: float) -> float:
     return round((time.perf_counter() - start) * 1000, 2)
 
 
+def is_ip_literal(host: str) -> bool:
+    """Host IP literal hai? (IPv4, IPv6, scoped IPv6, IPv4-mapped sab)"""
+    try:
+        ipaddress.ip_address(host)
+        return True
+    except ValueError:
+        return False
+
+
+def socket_address(ip: str) -> tuple[int, str]:
+    """IP -> (socket family, address jo connect ko deni hai).
+
+    C8: `::ffff:127.0.0.1` IPv6 object hai, par Windows pe AF_INET6 socket usse connect nahi kar sakta
+    (`WinError 10049`). Aise mapped address ko IPv4 bana ke bhejte hain. Scoped IPv6 (`fe80::1%eth0`)
+    AF_INET6 hi rehta hai; `%` socket ke liye zaroori hai.
+    """
+    try:
+        parsed = ipaddress.ip_address(ip)
+    except ValueError:
+        return (socket.AF_INET6 if ":" in ip else socket.AF_INET), ip
+    if parsed.version == 6 and parsed.ipv4_mapped is not None:
+        return socket.AF_INET, str(parsed.ipv4_mapped)
+    return (socket.AF_INET6 if parsed.version == 6 else socket.AF_INET), ip
+
+
 def connect_one(ip: str, port: int, timeout: float) -> dict:
-    family = socket.AF_INET6 if ":" in ip else socket.AF_INET
+    family, address = socket_address(ip)
     sock = socket.socket(family, socket.SOCK_STREAM)
     sock.settimeout(timeout)  # timeout ke bina firewall-drop case mein tool hang ho jata hai
     start = time.perf_counter()
     try:
-        sock.connect((ip, port))
+        sock.connect((address, port))
         return {"ip": ip, "ok": True, "ms": _ms(start), "kind": None, "message": None}
     except OSError as exc:
         kind, message = classify(exc)

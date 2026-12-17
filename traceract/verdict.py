@@ -11,6 +11,7 @@ Rules (ye isi tool ki imaandari ka hissa hain):
 from __future__ import annotations
 
 import ipaddress
+import sys
 from dataclasses import dataclass, field
 
 from .models import Evidence, LayerResult, Target
@@ -67,6 +68,41 @@ def _edge_cites(evidence: list[Evidence], names: list[str]) -> list[str]:
     return [_cite(e) for e in evidence if e.component in names and e.role in _EDGE_ROLES][:3]
 
 
+# ---------------------------------------------------------------- platform commands
+# C9: pip-installable tool hai, isliye next-step commands us OS ke hone chahiye jis pe chal raha hai.
+# Har helper ek hi jagah se `sys.platform` padhta hai (tests ke liye platform inject kiya ja sakta hai),
+# taaki Windows-only text Linux/macOS output mein na aaye.
+
+def _windows(platform: str | None = None) -> bool:
+    return (sys.platform if platform is None else platform).startswith("win")
+
+
+def _dns_cmd(host: str, server: str | None = None, platform: str | None = None) -> str:
+    if _windows(platform):
+        return f"Resolve-DnsName {host}" + (f" -Server {server}" if server else "")
+    return f"dig {host}" + (f" @{server}" if server else "")
+
+
+def _dns_records(host: str, platform: str | None = None) -> str:
+    if _windows(platform):
+        return f"Resolve-DnsName {host} -Type ANY / CNAME / MX"
+    return f"dig {host} ANY CNAME MX"
+
+
+def _dns_walk(host: str, platform: str | None = None) -> str:
+    if _windows(platform):
+        return f"Resolve-DnsName {host} -Type NS (or https://dnsviz.net for DNSSEC problems)"
+    return f"dig +trace {host} (or https://dnsviz.net for DNSSEC problems)"
+
+
+def _trace_cmd(target: str, platform: str | None = None) -> str:
+    return f"{'tracert' if _windows(platform) else 'traceroute'} {target}"
+
+
+def _curl(flags: str = "-v", platform: str | None = None) -> str:
+    return f"{'curl.exe' if _windows(platform) else 'curl'} {flags}".rstrip()
+
+
 def _last_hop(r: LayerResult) -> dict | None:
     hops = [h for h in (r.data or {}).get("hops", []) if "status" in h]
     return hops[-1] if hops else None
@@ -84,7 +120,7 @@ def _dns(r: LayerResult, ev: list[Evidence], host: str) -> _Finding:
             "expired or was never registered, or the record was deleted.",
             "high", [],
             ["Check the spelling and that the domain is registered",
-             f"Rule out a resolver-specific block: Resolve-DnsName {host} -Server 8.8.8.8",
+             f"Rule out a resolver-specific block: {_dns_cmd(host, '8.8.8.8')}",
              "If it is yours: check the registrar status and the DNS zone"])
     if k == "SERVFAIL":
         return _Finding(
@@ -93,22 +129,22 @@ def _dns(r: LayerResult, ev: list[Evidence], host: str) -> _Finding:
             "unreachable, or DNSSEC validation failed (bad signature, or a DS record at the registrar that no "
             "longer matches). Resolvers that skip DNSSEC may still resolve the name.",
             "medium", [],
-            [f"Compare resolvers: Resolve-DnsName {host} -Server 8.8.8.8  and  -Server 1.1.1.1",
-             "Walk the delegation: dig +trace (WSL) or https://dnsviz.net for DNSSEC problems"])
+            [f"Compare resolvers: {_dns_cmd(host, '8.8.8.8')}  and  {_dns_cmd(host, '1.1.1.1')}",
+             f"Walk the delegation: {_dns_walk(host)}"])
     if k == "TIMEOUT":
         return _Finding(
             "DNS resolver did not answer in time",
             f"Neither lookup got a reply from {resolver}: resolver down or overloaded, a firewall blocking "
             "port 53, or no working internet connection.",
             "medium", [],
-            ["Check your internet connection", "Try another resolver: Resolve-DnsName <host> -Server 1.1.1.1",
+            ["Check your internet connection", f"Try another resolver: {_dns_cmd('<host>', '1.1.1.1')}",
              "Retry with a larger --timeout"])
     if k == "NODATA":
         return _Finding(
             "Name exists but has no address records",
             f"'{host}' exists in DNS but has no A or AAAA record: it may only carry MX/TXT records, or it is a "
             "CNAME whose target has no addresses.",
-            "high", [], ["Look at all its records: Resolve-DnsName <host> -Type ANY / CNAME / MX"])
+            "high", [], [f"Look at all its records: {_dns_records('<host>')}"])
     if k == "NO_RESOLVER":
         return _Finding("No DNS resolver configured", "This machine has no DNS server configured.", "high", [],
                         ["Check the DNS settings of your network adapter"])
@@ -144,14 +180,15 @@ def _tcp(r: LayerResult, ev: list[Evidence], host: str) -> _Finding:
             "low", fw,
             ["Try from another network (phone hotspot) to see if it is specific to your path",
              "Cloud host? Check the security group / NSG / VPC firewall for this port",
-             "Slow path? Retry with --timeout 20", "tracert <ip> shows where packets stop"])
+             "Slow path? Retry with --timeout 20", f"{_trace_cmd('<ip>')} shows where packets stop"])
     if k == "UNREACHABLE":
         v6 = " An IPv6 address without working IPv6 connectivity gives exactly this." if any(":" in i for i in ips) else ""
         return _Finding(
             "Network says the destination is unreachable",
             "An ICMP unreachable or routing error came back: no route to the IP (wrong network, VPN down) or a "
             "REJECT rule that answers with ICMP." + v6,
-            "medium", fw, ["Check VPN / routing", "tracert <ip>", "Try the IPv4 address only if IPv6 is the failing one"])
+            "medium", fw, ["Check VPN / routing", _trace_cmd("<ip>"),
+                           "Try the IPv4 address only if IPv6 is the failing one"])
     if k == "MIXED":
         per = ", ".join(f"{a['ip']}={a.get('kind') or 'ok'}" for a in attempts)
         return _Finding("Different failures on different IPs", f"Per IP: {per}. Check each address separately.",
@@ -209,13 +246,31 @@ def _tls(r: LayerResult, ev: list[Evidence], host: str) -> _Finding:
             "high", [], ["Corporate network? Your IT may need you to install their root CA",
                          "Compare with a phone hotspot: if it passes there, something on your network intercepts TLS"])
     if k == "UNTRUSTED_ISSUER":
+        if d.get("public_bundle_ok") is True:
+            # C1: public bundle se chain ban gayi -> problem is machine ke trust store ki hai, cert ki nahi.
+            return _Finding(
+                "TLS verification failed for this client (chain valid with the public bundle)",
+                f"The certificate does chain to a publicly trusted root (issuer: {cert.get('issuer_cn')}), so the "
+                "server probably sends a complete chain. What failed is this machine's own trust store: the Windows "
+                "certificate store / system CA bundle could not build the same chain (outdated store, a "
+                "TLS-inspecting proxy, or an enterprise root CA that is missing). A browser on this machine may "
+                "still work.",
+                "medium", [],
+                ["Compare with a browser on this machine",
+                 "Pass the CA bundle explicitly: trace --cafile <ca-bundle.pem> <url>",
+                 "Corporate network? Ask IT for the missing root CA"])
+        bundle_note = (" A public CA bundle also could not verify it, which points at the served chain (for "
+                       "example a missing intermediate) rather than only at this machine's store."
+                       if d.get("public_bundle_ok") is False else "")
         return _Finding(
-            "Issuer not trusted, or the intermediate certificate is missing",
+            "TLS verification failed for this client",
             f"The chain to a trusted root could not be built (issuer: {cert.get('issuer_cn')}). Two causes look "
             "identical here: an issuer this machine does not trust, or a server that forgot to send its "
             "intermediate certificate. Browsers often hide the second one (they fetch intermediates); curl and "
-            "Python do not.",
+            "Python do not." + bundle_note,
             "medium", [], ["openssl s_client -connect <host>:443 -showcerts  shows the chain the server really sends",
+                           "Compare with a browser on this machine",
+                           "Private/corporate CA? Pass it explicitly: trace --cafile <ca-bundle.pem> <url>",
                            "Or run https://www.ssllabs.com/ssltest/"])
     if k == "CERT_REVOKED":
         return _Finding("Certificate was revoked", "The issuing CA revoked this certificate.", "high", [],
@@ -244,6 +299,15 @@ def _tls(r: LayerResult, ev: list[Evidence], host: str) -> _Finding:
             "The certificate details above are real, but the second (verifying) connection failed twice for "
             "network reasons. This is NOT a certificate verdict.",
             "low", [], ["Retry, ideally with --timeout 20"])
+    if k == "BAD_CAFILE":
+        # C1: user ki di hui CA file hi load nahi hui -- ye site ke cert ka verdict nahi hai.
+        return _Finding(
+            "The CA bundle given with --cafile could not be used",
+            "TLS verification never ran: the file is missing, empty, or not a PEM bundle of CA certificates. "
+            "That is an input problem on this machine, not a verdict about the site's certificate.",
+            "high", [],
+            ["Pass a PEM bundle (BEGIN CERTIFICATE), e.g. the corporate root CA exported from a browser",
+             "Or drop --cafile to use this machine's trust store"])
     if k == "NO_CONNECTION":
         return _Finding("No connection to run TLS on", "TCP did not connect.", "high", [], [])
     return _Finding(f"TLS failed ({k})", r.error or "", "low", [], ["Retry with a larger --timeout"])
@@ -317,7 +381,7 @@ def _cloudflare_52x(status: int, ev: list[Evidence], edges: list[str]) -> _Findi
         conf = "medium" if conf == "high" else conf
         why += " The Cloudflare detection itself rests only on rules not yet seen live, so confidence is capped at medium."
     isolate = ("Isolate it: bypass Cloudflare and talk to the origin directly, e.g. "
-               "curl.exe -vk --resolve <your-host>:443:<origin-ip> https://<your-host>/")
+               f"{_curl('-vk --resolve <your-host>:443:<origin-ip>')} https://<your-host>/")
     return _Finding(headline, why, conf, _edge_cites(ev, ["cloudflare"]) if seen else [],
                     checks + [isolate, "Look this request up by its Ray ID (the cf-ray header) in Cloudflare's logs"])
 
@@ -416,24 +480,52 @@ def _http_status(status: int, reason: str, ev: list[Evidence]) -> _Finding:
 def _http(r: LayerResult, ev: list[Evidence], host: str) -> _Finding:
     k = r.error_kind or ""
     edges = _edges(ev)
+    # C11: failed hop pehla bhi ho sakta hai. "redirect target" tabhi likho jab pehle hop ka jawab aa chuka ho.
+    hops = (r.data or {}).get("hops") or []
+    after_redirect = len(hops) > 1
     edge_txt = (f" A CDN/WAF ({', '.join(edges)}) was identified earlier, so the stall may sit between that edge "
                 "and the origin." if edges else "")
+    if after_redirect:
+        edge_txt = edge_txt or " The first hop answered; the redirect target is a different connection."
     if k.startswith("HTTP_") and k[5:].isdigit():
         hop = _last_hop(r)
         return _http_status(int(k[5:]), (hop or {}).get("reason", ""), ev)
     if k == "TIMEOUT":
+        if after_redirect:
+            return _Finding(
+                "Redirect target did not answer (timeout)",
+                "The first hop answered, but the redirect target accepted the connection and then sent no HTTP "
+                "response headers in time: slow or hung origin, an overloaded server, or an edge/WAF holding the "
+                "request." + edge_txt,
+                "low", _edge_cites(ev, edges),
+                ["Check the redirect target's URL in the hop list", "Retry with --timeout 20",
+                 f"Compare with {_curl()}"])
         return _Finding(
             "Connected, but no HTTP response (timeout)",
             "The server accepted the connection and TLS worked, but sent no response headers in time: slow or hung "
             "origin, an overloaded server, or an edge/WAF holding the request." + edge_txt,
-            "low", _edge_cites(ev, edges), ["Retry with --timeout 20", "Compare with curl.exe -v"])
+            "low", _edge_cites(ev, edges), ["Retry with --timeout 20", f"Compare with {_curl()}"])
     if k == "RESET":
+        if after_redirect:
+            return _Finding(
+                "Redirect target reset the connection",
+                "The first hop answered, then the redirect target killed the connection while the HTTP request was "
+                "being sent: a WAF or proxy rule, a server crash, or request header/size limits there." + edge_txt,
+                "low", _edge_cites(ev, edges), ["Check the redirect target's URL", "Compare with a browser",
+                                                "Check server/proxy logs"])
         return _Finding(
             "Connection reset while sending the HTTP request",
             "The handshake succeeded, then the connection was killed: a WAF or proxy rule, a server crash, or "
             "request header/size limits." + edge_txt,
             "low", _edge_cites(ev, edges), ["Compare with a browser", "Check server/proxy logs"])
     if k == "EMPTY_RESPONSE":
+        if after_redirect:
+            return _Finding(
+                "Redirect target closed the connection without answering",
+                "The first hop answered, then the redirect target sent no reply: a crash there, an upstream that "
+                "hung up, or a WAF dropping the request silently." + edge_txt,
+                "low", _edge_cites(ev, edges), ["Check the redirect target's URL", "Check server logs",
+                                                "Compare with a browser"])
         return _Finding(
             "Server closed the connection without answering",
             "Request sent, connection closed, no reply: server crash, an upstream that hung up, or a WAF "
@@ -443,7 +535,7 @@ def _http(r: LayerResult, ev: list[Evidence], host: str) -> _Finding:
         return _Finding(
             "Server sent something that is not valid HTTP",
             "Possibly a different protocol on this port. Note this tool speaks HTTP/1.1 only (no HTTP/2 or 3).",
-            "medium", [], ["curl.exe -v shows the raw reply"])
+            "medium", [], [f"{_curl()} shows the raw reply"])
     if k == "REDIRECT_LOOP":
         hops = [h["url"] for h in (r.data or {}).get("hops", []) if "url" in h]
         return _Finding(
@@ -473,7 +565,7 @@ def _http(r: LayerResult, ev: list[Evidence], host: str) -> _Finding:
             "the problem at the server." + edge_txt,
             "high", [],
             ["Fix the redirect target (`Location` header) at the origin or the edge",
-             "Compare with curl.exe -v: it shows the raw `Location` header",
+             f"Compare with {_curl()}: it shows the raw `Location` header",
              "If a CDN/WAF is in front, check its redirect rules as well"])
     if k == "UNFOLLOWED_REDIRECT":
         hop = _last_hop(r)
@@ -485,17 +577,31 @@ def _http(r: LayerResult, ev: list[Evidence], host: str) -> _Finding:
             "no body was sent). A 304 here is odd, because the request has no conditional headers: a cache or "
             "proxy in front may be answering for the origin.",
             "medium", [],
-            ["Repeat with curl.exe -v: it also sends no conditional headers",
+            [f"Repeat with {_curl()}: it also sends no conditional headers",
              "If a cache/CDN is in front, check its caching rules",
              "Open the URL in a browser to see what the server really returns"])
     if k == "DNS_FAIL":
         return _Finding("A redirect points to a name that does not resolve", r.error or "", "high", [],
                         ["Fix the redirect target"])
-    if k in ("REFUSED", "UNREACHABLE", "HANDSHAKE_FAILED") or k.startswith(("CERT_", "SELF_SIGNED", "HOSTNAME_", "UNTRUSTED")):
-        return _Finding(f"Failed while following a redirect ({k})",
-                        (r.error or "") + " The first hop worked; the redirect target did not.",
-                        "medium", [], ["Look at the last hop's URL in the output above"])
-    return _Finding(f"HTTP request failed ({k})", r.error or "", "low", [], ["Compare with curl.exe -v"])
+    if k == "BAD_CAFILE":
+        # C1: CA bundle hi load nahi hui -> request bheji hi nahi gayi. Cert ka verdict nahi.
+        return _Finding(
+            "The CA bundle given with --cafile could not be used",
+            "No HTTP request was sent: the TLS context could not be built from the file given with --cafile "
+            "(missing, empty, or not a PEM bundle of CA certificates). That is an input problem on this machine, "
+            "not a verdict about the site.",
+            "high", [], ["Pass a PEM CA bundle (BEGIN CERTIFICATE), or drop --cafile to use this machine's store"])
+    if k in ("REFUSED", "UNREACHABLE", "HANDSHAKE_FAILED") or k.startswith(
+            ("CERT_", "SELF_SIGNED", "HOSTNAME_", "UNTRUSTED")):
+        if after_redirect:
+            return _Finding(f"Failed while following a redirect ({k})",
+                            (r.error or "") + " The first hop worked; the redirect target did not.",
+                            "medium", [], ["Look at the last hop's URL in the output above"])
+        return _Finding(f"First hop failed before an HTTP response ({k})",
+                        (r.error or "") + " The first connection did not get far enough to receive an HTTP response.",
+                        "medium", [], ["Check the URL, port and whether the service is up",
+                                       f"Compare with {_curl()}"])
+    return _Finding(f"HTTP request failed ({k})", r.error or "", "low", [], [f"Compare with {_curl()}"])
 
 
 _HANDLERS = {"dns": _dns, "tcp": _tcp, "tls": _tls, "http": _http}
@@ -508,15 +614,17 @@ def _strip(results: list[LayerResult]) -> list[dict]:
     strip = []
     for layer in ORDER:
         r = by.get(layer)
+        reason = None
         if r is None:
             state, code = "not run", None
         elif not r.ok:
             state, code = "fail", r.error_kind
         elif (r.data or {}).get("skipped"):
             state, code = "skipped", None
+            reason = (r.data or {}).get("reason")     # C3: IP target ka reason "plain http" nahi hai
         else:
             state, code = "ok", None
-        strip.append({"layer": layer, "state": state, "code": code})
+        strip.append({"layer": layer, "state": state, "code": code, "reason": reason})
     return strip
 
 
@@ -543,7 +651,9 @@ def _ran_summary(strip: list[dict], redirects: int) -> str:
             parts.append(said[s["layer"]] + (f" ({redirects} redirect{'s' if redirects != 1 else ''})"
                                              if s["layer"] == "http" else ""))
         elif s["state"] == "skipped":
-            parts.append(f"{s['layer'].upper()} skipped (plain http, no TLS)")
+            # C3: har skipped layer ka apna reason hota hai (IP target vs plain http).
+            reason = s.get("reason") or "not needed on this path"
+            parts.append(f"{s['layer'].upper()} skipped: {reason}")
         else:
             parts.append(f"{s['layer'].upper()} not run")
     return ", ".join(parts)

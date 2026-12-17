@@ -15,12 +15,16 @@ LAYERS: list[tuple[str, Callable[..., LayerResult]]] = [
 ]
 
 
-def run_pipeline(target: Target, timeout: float = 5.0, on_result=None, on_start=None) -> list[LayerResult]:
+def run_pipeline(target: Target, timeout: float = 5.0, on_result=None, on_start=None,
+                 cafile: str | None = None) -> list[LayerResult]:
     results: list[LayerResult] = []
     for name, run in LAYERS:
         if on_start:
             on_start(name)  # animation ko pata chale ki ab kaunsi layer chal rahi hai
-        result = run(target, timeout=timeout, prior=results)  # prior = ab tak ke results
+        kwargs = {"timeout": timeout, "prior": results}   # prior = ab tak ke results
+        if name in ("tls", "http"):
+            kwargs["cafile"] = cafile                    # CLI --cafile: custom/private CA bundle
+        result = run(target, **kwargs)
         results.append(result)
         if on_result:
             on_result(result)  # turant dikhao, poore pipeline ka wait mat karo

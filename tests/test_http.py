@@ -1,10 +1,13 @@
 """HTTP layer ke tests: localhost pe asli HTTP/HTTPS servers, internet ki zaroorat nahi."""
+import gzip
 import json
+import os
 import socket
 import ssl
 import threading
 import time
 import unittest
+import zlib
 from dataclasses import asdict
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest import mock
@@ -61,6 +64,25 @@ class Handler(BaseHTTPRequestHandler):
             self.connection.close()
         elif p == "/binary":
             self._send(200, bytes(range(256)), [("Content-Type", "application/octet-stream")])
+        elif p == "/gzip":
+            text = b"<html>gzip compressed hello</html>"
+            self._send(200, gzip.compress(text), [("Content-Type", "text/html"), ("Content-Encoding", "gzip")])
+        elif p == "/deflate":
+            text = b"<html>deflate compressed hello</html>"
+            self._send(200, zlib.compress(text), [("Content-Type", "text/html"), ("Content-Encoding", "deflate")])
+        elif p == "/raw-deflate":
+            text = b"<html>raw deflate hello</html>"
+            obj = zlib.compressobj(wbits=-zlib.MAX_WBITS)
+            self._send(200, obj.compress(text) + obj.flush(),
+                       [("Content-Type", "text/html"), ("Content-Encoding", "deflate")])
+        elif p == "/big-gzip":
+            self._send(200, gzip.compress(b"A" * 200_000),
+                       [("Content-Type", "text/html"), ("Content-Encoding", "gzip")])
+        elif p == "/brotli-body":
+            self._send(200, b"pretend-brotli", [("Content-Type", "text/html"), ("Content-Encoding", "br")])
+        elif p == "/stacked-encoding":
+            self._send(200, gzip.compress(b"<html>stacked</html>"),
+                       [("Content-Type", "text/html"), ("Content-Encoding", "gzip, br")])
         elif p == "/weird-cookie":
             self._send(200, b"ok", [("Set-Cookie", 'sess="abc; session=SECRET"; Secure; HttpOnly')])
         elif p == "/weird-cookie-unquoted":
@@ -202,6 +224,33 @@ class HttpTests(unittest.TestCase):
 
     def test_binary_body_has_no_snippet(self):
         self.assertIsNone(self.go("/binary").data["hops"][0]["body_snippet"])
+
+    def test_gzip_and_deflate_bodies_are_decoded_not_mojibake(self):
+        # C10: server Accept-Encoding: identity ignore karke compressed body bhejta hai.
+        for path, needle in (("/gzip", "gzip compressed hello"), ("/deflate", "deflate compressed hello"),
+                             ("/raw-deflate", "raw deflate hello")):
+            with self.subTest(path=path):
+                h = self.go(path).data["hops"][0]
+                self.assertIn(needle, h["body_snippet"])
+                self.assertNotIn("\ufffd", h["body_snippet"])
+                self.assertIsNone(h["body_note"])
+
+    def test_compressed_snippet_is_bounded(self):
+        h = self.go("/big-gzip").data["hops"][0]
+        self.assertLessEqual(len(h["body_snippet"]), http_layer.SNIPPET_BYTES)
+
+    def test_unknown_content_encoding_skips_snippet_with_a_note(self):
+        h = self.go("/brotli-body").data["hops"][0]
+        self.assertIsNone(h["body_snippet"])
+        self.assertIn("br", h["body_note"])
+        self.assertIn("snippet skipped", h["body_note"])
+
+    def test_stacked_content_encodings_skip_the_snippet_with_a_note(self):
+        # C10 follow-up: "gzip, br" ko sirf gzip maan ke kholna aadhi decoded mojibake deta tha.
+        h = self.go("/stacked-encoding").data["hops"][0]
+        self.assertIsNone(h["body_snippet"])
+        self.assertIn("stacked content-encodings", h["body_note"])
+        self.assertIn("gzip, br", h["body_note"])
 
     def test_refused_port(self):
         s = socket.socket(); s.bind(("127.0.0.1", 0)); port = s.getsockname()[1]; s.close()
@@ -454,6 +503,38 @@ class HttpsTests(unittest.TestCase):
                 self.assertTrue(all(h["url"].startswith("https://") for h in r.data["hops"]))
             finally:
                 srv.shutdown(); srv.server_close()
+
+    def test_https_to_an_ip_literal_verifies_its_ip_san(self):
+        # C4 regression: IP target pe `server_hostname=None` ne `ValueError: check_hostname requires
+        # server_hostname` diya tha -> HTTP layer ERROR + generic verdict, valid cert hone ke baad bhi.
+        with tempfile.TemporaryDirectory() as tmp:
+            ca, ca_key = make_cert("Test CA", None, is_ca=True, days=(-1, 365))
+            cafile, _ = write_pair(tmp, "ca", ca, ca_key)
+            cp, kp = write_pair(tmp, "ip", *make_cert("127.0.0.1", None, ca, ca_key,
+                                                      ip_sans=["127.0.0.1"]))
+            sctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            sctx.load_cert_chain(cp, kp)
+            srv = start(sctx)
+            try:
+                t = parse_target(f"https://127.0.0.1:{srv.server_address[1]}/")
+                r = http_layer.run(t, 5, prior=prior(), cafile=cafile)
+                self.assertTrue(r.ok, r.error)
+                self.assertIsNone(r.error_kind)
+                self.assertEqual(r.data["final_status"], 200)
+                self.assertNotIn("ValueError", r.error or "")
+            finally:
+                srv.shutdown(); srv.server_close()
+
+    def test_unusable_cafile_is_a_layer_error_not_a_crash(self):
+        # C1: HTTPS target + galat --cafile = saaf BAD_CAFILE (raw SSLError/ValueError nahi).
+        with tempfile.TemporaryDirectory() as tmp:
+            bad = os.path.join(tmp, "bad-ca.pem")
+            with open(bad, "w", encoding="utf-8") as f:
+                f.write("this is not a certificate\n")
+            r = http_layer.run(parse_target("https://example.com/"), 3, prior=[], cafile=bad)
+        self.assertFalse(r.ok)
+        self.assertEqual(r.error_kind, "BAD_CAFILE")
+        self.assertIn(bad, r.error)
 
 
 if __name__ == "__main__":

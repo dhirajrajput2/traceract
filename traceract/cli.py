@@ -12,6 +12,7 @@ from dataclasses import asdict
 from rich.live import Live
 
 from .detect.engine import SignatureError, detect
+from .layers import tls_layer
 from .pipeline import run_pipeline
 from .path import build_path, format_path
 from .render import console, render_evidence, render_path, render_result, render_verdict
@@ -42,11 +43,28 @@ def positive_timeout(text: str) -> float:
     return value
 
 
+def readable_file(text: str) -> str:
+    """argparse type for --cafile: file maujood, readable aur loadable PEM honi chahiye (exit 2, traceback nahi).
+
+    C1: khali/galat PEM pehle TLS layer ke andar `ssl.SSLError` deta tha aur CLI "this is a bug in
+    traceract" bolta tha. Ye user input ki galti hai, isliye yahin saaf `trace: error: ...` (exit 2).
+    """
+    if not os.path.isfile(text):
+        raise argparse.ArgumentTypeError(f"CA bundle not found: {text!r}")
+    try:
+        tls_layer.check_cafile(text)
+    except tls_layer.CAFileError as exc:
+        raise argparse.ArgumentTypeError(str(exc)) from None
+    return text
+
+
 def _build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="trace", description="Trace a request layer by layer.")
     p.add_argument("url", help="e.g. https://example.com or example.com:8443/path")
     p.add_argument("--timeout", type=positive_timeout, default=5.0,
                    help=f"per-layer time budget in seconds, 0 < t <= {MAX_TIMEOUT:.0f} (default 5)")
+    p.add_argument("--cafile", metavar="FILE", type=readable_file,
+                   help="PEM CA bundle for TLS verification (private/enterprise CAs)")
     p.add_argument("--report", metavar="FILE", help="save the full raw result as JSON")
     p.add_argument("--md", metavar="FILE", help="save a readable markdown report")
     p.add_argument("-d", "--details", action="store_true",
@@ -88,7 +106,8 @@ def _run(argv: list[str] | None = None) -> int:
     trace = LiveTrace(target, glyphs_for(console))
     animate = console.is_terminal and not args.no_anim     # file/pipe/CI mein animation nahi
     with (Live(trace, console=console, refresh_per_second=12, transient=False) if animate else nullcontext()):
-        results = run_pipeline(target, timeout=args.timeout, on_result=trace.finish, on_start=trace.start)
+        results = run_pipeline(target, timeout=args.timeout, on_result=trace.finish, on_start=trace.start,
+                               cafile=args.cafile)
         trace.finalize()
     if not animate:
         console.print(trace)

@@ -48,6 +48,54 @@ class ParseTargetTests(unittest.TestCase):
                     parse_target(bad)
 
 
+class HostValidationTests(unittest.TestCase):
+    """C12: browser jo host reject karta hai, hum bhi reject karein (space/control)."""
+
+    def test_whitespace_or_control_in_host_is_rejected(self):
+        for bad in ("https://exa mple.com", "https://exam\x1bple.com", "https://example.com\x07/",
+                    "https://exa\u00a0mple.com", "https://example.com\x7f/"):
+            with self.subTest(bad=bad):
+                with self.assertRaises(TargetError) as caught:
+                    parse_target(bad)
+                self.assertIn("invalid hostname", str(caught.exception))
+
+    def test_normal_hosts_still_parse(self):
+        self.assertEqual(parse_target("https://example.com/a").host, "example.com")
+
+    def test_userinfo_is_not_persisted_in_original(self):
+        # C7: tool credentials use nahi karta, isliye report/JSON mein user:secret nahi jaana chahiye.
+        t = parse_target("https://user:secret@example.com/a?b=1")
+        self.assertEqual((t.scheme, t.host, t.path, t.query), ("https", "example.com", "/a", "b=1"))
+        self.assertEqual(t.original, "https://example.com/a?b=1")
+        self.assertNotIn("secret", t.original)
+
+    def test_userinfo_without_scheme_is_redacted_too(self):
+        t = parse_target("user:secret@example.com/a")
+        self.assertEqual(t.host, "example.com")
+        self.assertEqual(t.original, "example.com/a")   # scheme humne add kiya tha, original mein nahi
+        self.assertNotIn("secret", t.original)
+
+    def test_userinfo_only_username_is_redacted(self):
+        t = parse_target("https://user@example.com/")
+        self.assertEqual(t.original, "https://example.com/")
+
+
+class IPv6EdgeCaseTests(unittest.TestCase):
+    """C8: RFC 6874 zone aur IPv4-mapped IPv6 ko socket ke liye normalize karo."""
+
+    def test_rfc6874_percent_25_zone_is_decoded(self):
+        t = parse_target("https://[fe80::1%25eth0]:8443/")
+        self.assertEqual(t.host, "fe80::1%eth0")
+        self.assertTrue(t.host_is_ip)
+        self.assertEqual(t.url, "https://[fe80::1%eth0]:8443/")
+
+    def test_ipv4_mapped_ipv6_is_recognised_as_an_ip(self):
+        t = parse_target("http://[::ffff:127.0.0.1]:8080/")
+        self.assertEqual(t.host, "::ffff:127.0.0.1")
+        self.assertTrue(t.host_is_ip)
+        self.assertEqual(t.url, "http://[::ffff:127.0.0.1]:8080/")
+
+
 class TrailingDotTests(unittest.TestCase):
     """B2: "www.python.org." DNS root label hai, wahi naam hai -- browser bhi normalize karta hai.
 

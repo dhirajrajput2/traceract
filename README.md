@@ -12,7 +12,8 @@ happens inside a CDN. It only reports what the path shows, and says how sure it 
 
 ## Install
 
-Python 3.11+ (developed and tested on 3.12, Windows and Linux).
+Python 3.11+ (developed on 3.12; the suite uses local sockets and needs no internet). Stage 14 was verified
+on Windows only — POSIX was not re-run in that session.
 
 ```powershell
 python -m venv .venv
@@ -26,13 +27,14 @@ Without installing: `pip install -r requirements.txt`, then `python -m traceract
 ## Usage
 
 ```
-trace <url> [-d] [--timeout SECONDS] [--no-anim] [--report FILE.json] [--md FILE.md]
+trace <url> [-d] [--timeout SECONDS] [--cafile FILE.pem] [--no-anim] [--report FILE.json] [--md FILE.md]
 ```
 
 | option | meaning |
 |---|---|
 | `url` | `https://example.com`, `example.com` (https assumed), `http://host:8080/path`, `https://[::1]:8443/`; a trailing DNS root dot is normalized (`www.python.org.` is `www.python.org`) |
 | `--timeout` | shared wall-clock budget per layer in seconds, `0 < t <= 300` (default 5). Everything a layer does shares it: DNS A/AAAA plus the NS walk, all TCP attempts, both TLS handshakes, every redirect hop. A full run is **not** strictly bounded to 4×: the budget is cooperative (not a watchdog), and name resolution (`getaddrinfo`) has no portable timeout in the stdlib. Slow paths need `--timeout 20`. |
+| `--cafile FILE` | PEM CA bundle used for TLS verification, for a private or enterprise CA. The file is validated when the options are parsed: a missing, empty, unreadable or non-PEM file is an input error (exit code `2`) naming the file, and never silently falls back to the system trust store. There is no flag to disable verification. |
 | `-d`, `--details` | show every field of every layer, not just the short summary |
 | `--no-anim` | no live animation (it is switched off by itself when output is a pipe or a file) |
 | `--report FILE` | full raw result as JSON |
@@ -139,7 +141,7 @@ VERDICT   DNS skipped   TCP FAIL   TLS not run   HTTP not run
 | TCP | `REFUSED` | reachable, nothing listening (or an active REJECT: they look identical) | high |
 | TCP | `TIMEOUT` | no reply: a firewall DROP is *one* possibility, host down or loss are others | low |
 | TLS | `CERT_EXPIRED`, `HOSTNAME_MISMATCH`, `SELF_SIGNED` | the certificate itself is the problem | high |
-| TLS | `UNTRUSTED_ISSUER` | untrusted CA **or** a missing intermediate (indistinguishable here) | medium |
+| TLS | `UNTRUSTED_ISSUER` | untrusted CA **or** a missing intermediate (indistinguishable here). The headline says the verdict is for *this client*: if the chain verifies against the public Mozilla bundle, the message names the local trust store as the likely cause and suggests `--cafile` or comparing with a browser. | medium |
 | HTTP | 403 with a recognised block page | blocked by that vendor's security layer | medium (high only if that block-page rule was seen live) |
 | HTTP | 403 with only a CDN present | edge or origin? headers cannot tell | low |
 | HTTP | 502 behind an identified CDN | the origin gave the edge a bad reply | medium |
@@ -198,7 +200,10 @@ A malformed file is reported by name and detection is skipped; it never crashes 
 - Cookie **values** are never stored, not in the JSON report and not in the markdown. Names and flags only —
   this also holds for malformed `Set-Cookie` headers where the value contains `;` or quotes, and for the obsolete
   `Set-Cookie2` header.
+- URL userinfo (`https://user:secret@host/`) is dropped from the saved target: this tool never uses credentials,
+  and the traced host and path stay the same.
 - Redirect URLs are kept as-is and can carry tokens in query strings. Review reports before sharing them.
+- The markdown heading omits the query string. Hop URLs and the JSON report keep it.
 
 ## Limits
 
@@ -212,6 +217,16 @@ A malformed file is reported by name and detection is skipped; it never crashes 
   `getaddrinfo` (used for redirect hostnames) cannot be interrupted portably. TCP stops at the first address that
   connects, so a host with one reachable address does not cost the timeout four times.
 - Only one IP is used for the TLS handshake and first HTTP hop (the first that connected).
+- On Python 3.12 the TLS layer can show only the leaf certificate; the full served chain is shown on 3.13+, and
+  the output says "not available" instead of implying the chain is complete. The tool never disables certificate
+  verification. If the local trust store cannot build a chain that the public bundle can, the verdict says so.
+- IP-literal targets (`https://127.0.0.1/`, `https://[::1]:8443/`) are verified against the certificate's IP SAN,
+  exactly like hostnames are verified against DNS SANs. No SNI is sent for an IP literal (RFC 6066), and the
+  output says `sni none (IP target)`.
+- Response bodies are decompressed for `gzip`/`deflate` only (2 KB cap). Any other `Content-Encoding` (for example
+  `br`) and stacked encodings (for example `gzip, br`) are reported as a skipped snippet instead of mojibake.
+- Next-step commands are generated for the OS the tool runs on (Windows: `Resolve-DnsName`, `tracert`, `curl.exe`;
+  Linux/macOS: `dig`, `traceroute`, `curl`).
 - Firewalls are inferred from TCP behaviour, never observed.
 - A redirect this tool cannot follow is a **failure**, not a pass: a `3xx` whose `Location` is missing, empty,
   malformed (for example an out-of-range port or broken IPv6), or not `http`/`https` is reported as
@@ -221,8 +236,10 @@ A malformed file is reported by name and detection is skipped; it never crashes 
 
 ## Ethics
 
-Passive only: DNS lookups, one TCP connect per address until one succeeds, one TLS handshake (plus one verifying
-handshake), and plain `GET` requests. It sends no attack payloads and does not try to trigger a WAF. Tools that do (for example
+Passive only: DNS lookups, one TCP connect per address until one succeeds, two TLS handshakes for the
+certificate verdict (a third only when a public-bundle cross-check is available and the local store cannot build
+the chain), plus one per HTTP hop (redirects included), and plain `GET` requests. It sends no attack
+payloads and does not try to trigger a WAF. Tools that do (for example
 `wafw00f`) are for sites you own or are authorised to test; do not point anything active at third parties.
 
 ## Tests

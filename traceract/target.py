@@ -6,7 +6,7 @@ scheme, host, port, path alag karo, aur host ko DNS-safe (ASCII) banao.
 from __future__ import annotations
 
 import ipaddress
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, urlunsplit
 
 from .models import Target
 
@@ -15,6 +15,40 @@ DEFAULT_PORTS = {"http": 80, "https": 443}
 
 class TargetError(ValueError):
     """Input ko Target mein nahi badal sakte. Message user ko dikhane layak hota hai."""
+
+
+def _validate_host(host: str) -> None:
+    """Host mein whitespace/control characters reject karo (C12).
+
+    `urlsplit("https://exa mple.com")` space ko host ka hissa maan leta hai, aur dnspython use
+    `exa\\032mple.com.` bana ke query kar deta hai -- browser aisa naam kabhi accept nahi karta. ESC/BEL
+    jaise bytes terminal/report tak pahunch sakte hain, isliye yahan hi saaf TargetError dete hain.
+    """
+    for ch in host:
+        if ch.isspace() or ord(ch) < 0x20 or 0x7F <= ord(ch) <= 0x9F:
+            raise TargetError(f"invalid hostname {host!r}: whitespace or control character")
+
+
+def _decode_zone(host: str) -> str:
+    """RFC 6874: URL mein IPv6 zone `%` ko `%25` likha jaata hai; socket ko asli `%` chahiye (C8)."""
+    return host.replace("%25", "%") if ":" in host else host
+
+
+def _redacted_original(raw: str, parts) -> str:
+    """C7: `user:secret@host` ko report/JSON mein persist mat karo.
+
+    Tool credentials kabhi use nahi karta. `Target.original` sirf serialization ke liye hai, isliye
+    userinfo hata dete hain; baaki URL (scheme/host/port/path/query) jaisa typed tha waisa rehta hai --
+    scheme-less input ka `https://` humne add kiya tha, wo original mein wapas nahi jaata.
+    """
+    if parts.username is None and parts.password is None:
+        return raw.strip()
+    netloc = parts.netloc.rsplit("@", 1)[-1]
+    if "://" not in raw.strip():
+        suffix = (parts.path or "") + (f"?{parts.query}" if parts.query else "") \
+            + (f"#{parts.fragment}" if parts.fragment else "")
+        return netloc + suffix
+    return urlunsplit(parts._replace(netloc=netloc))
 
 
 def parse_target(raw: str) -> Target:
@@ -48,6 +82,9 @@ def parse_target(raw: str) -> Target:
         if not host or host.endswith("."):
             raise TargetError(f"invalid hostname {host + '.'!r}: empty label")
 
+    _validate_host(host)
+    host = _decode_zone(host)          # [fe80::1%25eth0] -> [fe80::1%eth0]
+
     if port is None:
         port = DEFAULT_PORTS[scheme]
     if not 1 <= port <= 65535:
@@ -71,7 +108,7 @@ def parse_target(raw: str) -> Target:
             host = ascii_host
 
     return Target(
-        original=raw.strip(),
+        original=_redacted_original(raw, parts),
         scheme=scheme,
         host=host,
         port=port,

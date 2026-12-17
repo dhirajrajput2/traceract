@@ -28,7 +28,13 @@ def _cell(text) -> str:
 def _layer_detail(r: LayerResult) -> str:
     d = r.data or {}
     if not r.ok:
-        return r.error or ""
+        detail = r.error or ""
+        if (r.data or {}).get("public_bundle_ok") is True:
+            # C1: yeh failure cert ki nahi, is machine ke trust store ki hai -- table mein bhi dikhe.
+            detail += " (chain verifies with the public bundle: this trust store cannot build it)"
+        return detail
+    if d.get("skipped"):
+        return d.get("reason", "skipped")
     if r.layer == "dns":
         parts = [f"{len(d.get('addresses', []))} address(es)"]
         if d.get("cname_chain"):
@@ -37,8 +43,6 @@ def _layer_detail(r: LayerResult) -> str:
     if r.layer == "tcp":
         return f"connected to {d.get('connected_ip')} port {d.get('port')}"
     if r.layer == "tls":
-        if d.get("skipped"):
-            return d.get("reason", "skipped")
         c = d.get("cert") or {}
         return f"{d.get('tls_version')}, issuer {c.get('issuer_cn')}, expires {str(c.get('not_after', ''))[:10]}"
     if r.layer == "http":
@@ -49,7 +53,10 @@ def _layer_detail(r: LayerResult) -> str:
 def to_markdown(target: Target, results: list[LayerResult], evidence: list[Evidence], verdict: Verdict,
                 generated: str | None = None) -> str:
     when = generated or datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
-    out = [f"# traceract report: {sanitize_text(f'{target.scheme}://{target.host}:{target.port}{target.path}')}", "",
+    # C6: authority IPv6 ke [] lagata hai. Query jaan-boojh ke heading mein nahi (privacy): JSON mein
+    # `target.query` rehta hai, aur hop URLs poore hain.
+    heading = f"{target.scheme}://{target.authority}:{target.port}{target.path}"
+    out = [f"# traceract report: {sanitize_text(heading)}", "",
            f"Generated {when}.", "", "## Verdict", ""]
     strip = "  ".join(f"{s['layer'].upper()} {s['state']}" + (f" ({s['code']})" if s["code"] else "")
                       for s in verdict.strip)
@@ -104,6 +111,8 @@ def to_markdown(target: Target, results: list[LayerResult], evidence: list[Evide
                 out.append("    - cookies: " + ", ".join(
                     f"`{sanitize_text(c['name'])}`" +
                     (f" ({sanitize_text(','.join(c['flags']))})" if c["flags"] else "") for c in h["cookies"]))
+            if h.get("body_note"):
+                out.append(f"    - body: {sanitize_text(h['body_note'])}")
         out.append("")
 
     out += ["## Limits", ""] + [f"- {x}" for x in LIMITS] + ["",

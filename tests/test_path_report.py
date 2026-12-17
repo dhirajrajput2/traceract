@@ -14,7 +14,7 @@ from traceract.target import parse_target
 from traceract.verdict import build_verdict
 from tests.test_detect import AWS, CLOUDFLARE, dns, hop, http
 from tests.test_http import Handler
-from tests.test_verdict import dns_ok, res, tcp_ok, tls_ok
+from tests.test_verdict import dns_ok, res, tcp_ok, tls_fail, tls_ok
 
 
 def path_of(results, evidence=None):
@@ -113,6 +113,38 @@ class ReportTests(unittest.TestCase):
         results = [dns_ok(), tcp_ok(), tls_ok(), CLOUDFLARE[1]]
         results[0].duration_ms = 1234.56
         self.assertIn("| dns | ok | 1234.6 |", self.md(results))
+
+    def test_ipv6_heading_uses_brackets_and_omits_the_query(self):
+        # C6: server-controlled query heading mein na jaaye, par brackets sahi hon.
+        t = parse_target("http://[::1]:8080/a?token=SECRET")
+        results = [res("dns", data={"skipped": True, "reason": "host is already an IP address, no DNS needed"}),
+                   tcp_ok(), res("tls", data={"skipped": True, "reason": "plain http: no TLS on this connection"}),
+                   res("http", data={"hops": [{"url": "http://[::1]:8080/a?token=SECRET", "status": 200,
+                                               "reason": "OK"}]})]
+        md = to_markdown(t, results, [], build_verdict(results, [], t))
+        self.assertIn("# traceract report: http://[::1]:8080/a", md)
+        self.assertNotIn("# traceract report: http://::1", md)
+        self.assertNotIn("SECRET", md.split("## Verdict", 1)[0])   # heading mein query nahi
+
+    def test_skipped_dns_detail_uses_the_layer_reason(self):
+        # C3/D3: IP target ke report table mein "1 address(es)" nahi, asli reason.
+        t = parse_target("http://127.0.0.1:8080/")
+        results = [res("dns", data={"skipped": True, "reason": "host is already an IP address, no DNS needed",
+                                    "addresses": [{"ip": "127.0.0.1"}]}),
+                   tcp_ok(), res("tls", data={"skipped": True, "reason": "plain http: no TLS on this connection"}),
+                   res("http", data={"hops": [{"url": "http://127.0.0.1:8080/", "status": 200, "reason": "OK"}]})]
+        md = to_markdown(t, results, [], build_verdict(results, [], t))
+        self.assertIn("host is already an IP address", md)
+        self.assertNotIn("1 address(es)", md)
+
+    def test_tls_public_bundle_note_is_in_the_layer_table(self):
+        # C1: markdown table bhi bataye ki chain public bundle se verify hui par local store nahi bana paya.
+        t = parse_target("https://a.com/")
+        r = tls_fail("UNTRUSTED_ISSUER")
+        r.data["public_bundle_ok"] = True
+        results = [dns_ok(), tcp_ok(), r]
+        md = to_markdown(t, results, [], build_verdict(results, [], t))
+        self.assertIn("chain verifies with the public bundle", md)
 
     def test_failure_report_shows_guess_note_and_low_confidence(self):
         tcp = LayerResult(layer="tcp", ok=False, error="x", error_kind="TIMEOUT", data={

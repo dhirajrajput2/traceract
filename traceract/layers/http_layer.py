@@ -20,6 +20,7 @@ import http.client
 import socket
 import ssl
 import time
+import zlib
 from urllib.parse import urldefrag, urljoin, urlsplit
 
 from ..models import LayerResult, Target
@@ -130,11 +131,69 @@ def parse_set_cookie(raw: str) -> dict:
     return {"name": name, "flags": flags, "samesite": samesite, "raw": safe_raw, "_orig": raw}
 
 
-def _snippet(body: bytes, content_type: str | None) -> str | None:
+def _decode_body(body: bytes, encoding: str | None) -> tuple[bytes | None, str | None]:
+    """Content-Encoding ko decode karo; output ko snippet limit pe cap karo (C10).
+
+    Server `Accept-Encoding: identity` ignore kar sakta hai. Pehle gzip bytes UTF-8 text samajh ke
+    mojibake snippet banti thi. `decompressobj(..., max_length)` decompression bomb se bhi bachata hai
+    aur adhoora (2 KB tak) compressed body bhi handle karta hai.
+
+    Stacked encodings (`gzip, br`) decode nahi karte: sirf pehle wale ko kholna aadhi decoded mojibake
+    deta hai, isliye saaf note ke saath snippet skip hota hai.
+    """
+    encs = [e.strip().lower() for e in (encoding or "").split(",") if e.strip()]
+    if not encs or encs == ["identity"]:
+        return body, None
+    if len(encs) > 1:
+        return None, f"body has stacked content-encodings ({', '.join(encs)}); snippet skipped"
+    enc = encs[0]
+    if enc in ("gzip", "x-gzip"):
+        wbits = 16 + zlib.MAX_WBITS
+    elif enc == "deflate":
+        # RFC 9110: zlib wrapper common hai, par kuch servers raw deflate bhejte hain.
+        for bits in (zlib.MAX_WBITS, -zlib.MAX_WBITS):
+            try:
+                return zlib.decompressobj(bits).decompress(body, SNIPPET_BYTES), None
+            except zlib.error:
+                continue
+        return None, "body was deflate-compressed but could not be decoded"
+    else:
+        return None, f"body is {enc}-encoded; snippet skipped"
+    try:
+        return zlib.decompressobj(wbits).decompress(body, SNIPPET_BYTES), None
+    except zlib.error:
+        return None, "body was gzip-compressed but could not be decoded"
+
+
+def _snippet(body: bytes, content_type: str | None, content_encoding: str | None = None) -> tuple[str | None, str | None]:
+    """Text body ka safe snippet (max SNIPPET_BYTES decoded). (snippet, note) do."""
     ct = (content_type or "").lower()
     if not body or not any(t in ct for t in ("text", "json", "xml", "javascript")):
-        return None
-    return body.decode("utf-8", errors="replace")
+        return None, None
+    data, note = _decode_body(body, content_encoding)
+    if data is None:
+        return None, note
+    return data.decode("utf-8", errors="replace"), note
+
+
+def _open(address: str, port: int, deadline: float) -> socket.socket:
+    """Ek connection kholo; IP literal (mapped/scoped included) ke liye family khud chuno (C8).
+
+    Hostname ho to `create_connection` system resolver use karta hai (redirect hops ke liye). IP literal
+    ho to `getaddrinfo`/AF_INET6 ka implicit behaviour avoid karte hain, kyunki IPv4-mapped address
+    Windows pe AF_INET6 socket se connect nahi hota.
+    """
+    if not tcp_layer.is_ip_literal(address):
+        return socket.create_connection((address, port), timeout=_budget(deadline))
+    family, addr = tcp_layer.socket_address(address)
+    sock = socket.socket(family, socket.SOCK_STREAM)
+    try:
+        sock.settimeout(_budget(deadline))
+        sock.connect((addr, port))
+    except BaseException:
+        sock.close()
+        raise
+    return sock
 
 
 def _fetch(url: str, pinned_ip: str | None, deadline: float, ctx: ssl.SSLContext | None) -> dict:
@@ -146,10 +205,13 @@ def _fetch(url: str, pinned_ip: str | None, deadline: float, ctx: ssl.SSLContext
     path = (u.path or "/") + (f"?{u.query}" if u.query else "")
 
     t0 = time.perf_counter()
-    raw = socket.create_connection((pinned_ip or host, port), timeout=_budget(deadline))
+    raw = _open(pinned_ip or host, port, deadline)
     try:
         raw.settimeout(_budget(deadline))          # connect ke baad: sirf bacha hua time
-        sock = ctx.wrap_socket(raw, server_hostname=host) if https else raw
+        # C4: IP literal pe bhi asli address diya jaata hai (verification ke liye zaroori); OpenSSL IP
+        # ke liye SNI bhejta hi nahi, hostname pe normal SNI jaata hai.
+        sock = (ctx.wrap_socket(raw, server_hostname=tls_layer.server_name(host))
+                if https else raw)
     except BaseException:
         raw.close()
         raise
@@ -181,13 +243,14 @@ def _fetch(url: str, pinned_ip: str | None, deadline: float, ctx: ssl.SSLContext
         except Exception:
             body = b""
         ctype = resp.getheader("Content-Type")
+        snippet, body_note = _snippet(body, ctype, resp.getheader("Content-Encoding"))
         return {
             "url": url, "ip": peer, "status": resp.status, "reason": resp.reason,
             "http_version": "HTTP/1.0" if resp.version == 10 else "HTTP/1.1",
             "connect_ms": connect_ms, "ttfb_ms": ttfb_ms, "total_ms": _ms(t0),
             "headers": headers,
             "cookies": [{k: v for k, v in c.items() if k != "_orig"} for c in cookies],
-            "body_snippet": _snippet(body, ctype),
+            "body_snippet": snippet, "body_note": body_note,
             "location": resp.getheader("Location"),
         }
     finally:
@@ -289,7 +352,11 @@ def run(target: Target, timeout: float = 5.0, prior: list[LayerResult] | None = 
             return bad_redirect(url, f"cannot follow this redirect target: {exc}")
 
         if https and ctx is None:
-            ctx = ssl.create_default_context(cafile=cafile) if cafile else ssl.create_default_context()
+            try:
+                ctx = tls_layer.load_verify_context(cafile)
+            except tls_layer.CAFileError as exc:      # C1: galat --cafile = layer error, traceback nahi
+                hops.append({"url": url, "error": "BAD_CAFILE", "message": str(exc)})
+                return finish(False, "BAD_CAFILE", f"{exc} (hop {len(hops)}: {url})")
         pinned = first_ip if (scheme, (host or "").lower(), port) == origin else None
         budget = deadline - time.perf_counter()
         if budget <= 0:

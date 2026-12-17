@@ -2,6 +2,7 @@
 import threading
 import unittest
 from http.server import ThreadingHTTPServer
+from unittest import mock
 
 from traceract.detect.engine import detect
 from traceract.layers import http_layer
@@ -101,6 +102,35 @@ class TcpVerdicts(unittest.TestCase):
 
 
 class TlsVerdicts(unittest.TestCase):
+    def test_untrusted_issuer_headline_is_about_this_client(self):
+        # C1: box headline "BROKE AT TLS" ke saath ab yeh saaf bolta hai ki verdict is client ka hai.
+        v = verdict(dns_ok(), tcp_ok(), tls_fail("UNTRUSTED_ISSUER"))
+        self.assertIn("for this client", v.headline)
+        self.assertIn("--cafile", " ".join(v.next_checks))
+        self.assertIn("browser", " ".join(v.next_checks).lower())
+        self.assertEqual(v.confidence, "medium")
+
+    def test_public_bundle_success_is_reported_as_a_local_trust_store_problem(self):
+        # C1: chain public bundle se verify ho gayi -> cause "is machine ka store", cert nahi.
+        r = tls_fail("UNTRUSTED_ISSUER")
+        r.data["public_bundle_ok"] = True
+        v = verdict(dns_ok(), tcp_ok(), r)
+        self.assertIn("public bundle", v.headline)
+        self.assertIn("trust store", v.why)
+        self.assertEqual(v.confidence, "medium")
+        self.assertIn("--cafile", " ".join(v.next_checks))
+
+    def test_public_bundle_failure_is_said_out_loud(self):
+        r = tls_fail("UNTRUSTED_ISSUER")
+        r.data["public_bundle_ok"] = False
+        v = verdict(dns_ok(), tcp_ok(), r)
+        self.assertIn("public CA bundle also could not verify", v.why)
+
+    def test_no_public_bundle_result_keeps_the_two_causes_balanced(self):
+        v = verdict(dns_ok(), tcp_ok(), tls_fail("UNTRUSTED_ISSUER"))
+        self.assertIn("intermediate", v.why.lower())
+        self.assertNotIn("public CA bundle also", v.why)
+
     def test_expired_uses_cert_data(self):
         v = verdict(dns_ok(), tcp_ok(), tls_fail("CERT_EXPIRED"))
         self.assertEqual((v.failed_layer, v.confidence), ("tls", "high"))
@@ -186,8 +216,29 @@ class HttpVerdicts(unittest.TestCase):
         self.assertIn("https://a.com/x -> https://a.com/y", v.why)
 
     def test_failure_on_a_redirect_target_is_labelled_as_such(self):
-        v = verdict(dns_ok(), tcp_ok(), tls_ok(), res("http", "CERT_EXPIRED", data={"hops": []}))
+        v = verdict(dns_ok(), tcp_ok(), tls_ok(), res("http", "CERT_EXPIRED",
+                                                      data={"hops": [{"url": "u1", "status": 302},
+                                                                     {"url": "u2", "error": "CERT_EXPIRED"}]}))
         self.assertIn("following a redirect", v.headline)
+
+    def test_redirect_target_timeout_reset_and_empty_response_say_so(self):
+        # C11: pehla hop 302 tha; TIMEOUT/RESET/EMPTY_RESPONSE us redirect target ka failure hai.
+        for kind in ("TIMEOUT", "RESET", "EMPTY_RESPONSE"):
+            with self.subTest(kind=kind):
+                v = verdict(dns_ok(), tcp_ok(), tls_ok(), res("http", kind, data={"hops": [
+                    {"url": "https://a.com/", "status": 302},
+                    {"url": "https://b.com/", "error": kind}]}))
+                self.assertIn("redirect target", v.headline.lower())
+                self.assertIn("first hop answered", v.why.lower())
+
+    def test_first_hop_failure_is_not_called_a_redirect_failure(self):
+        # C11: hops mein ek hi entry hai -> pehla hop fail hua, "following a redirect" jhooth hoga.
+        for kind in ("REFUSED", "UNREACHABLE", "HANDSHAKE_FAILED", "TIMEOUT", "RESET", "EMPTY_RESPONSE"):
+            with self.subTest(kind=kind):
+                v = verdict(dns_ok(), tcp_ok(), tls_ok(), res("http", kind, data={"hops": [
+                    {"url": "https://a.com/", "error": kind}]}))
+                self.assertNotIn("following a redirect", v.headline.lower())
+                self.assertNotIn("redirect target", v.headline.lower())
 
 
 class PassAndStrip(unittest.TestCase):
@@ -227,6 +278,18 @@ class PassAndStrip(unittest.TestCase):
         v = verdict(dns_ok(), tcp)
         self.assertTrue(any("some IPs only" in n for n in v.notes))
 
+    def test_skipped_layer_reason_comes_from_the_layer(self):
+        # C3: IP target ka DNS "plain http, no TLS" nahi hai; layer ka apna reason dikhna chahiye.
+        dns = res("dns", data={"skipped": True, "reason": "host is already an IP address, no DNS needed"})
+        tls = res("tls", data={"skipped": True, "reason": "plain http: no TLS on this connection"})
+        http = res("http", data={"hops": [{"url": "u", "status": 200, "reason": "OK"}]})
+        v = verdict(dns, tcp_ok(), tls, http)
+        self.assertTrue(v.ok)
+        self.assertIn("DNS skipped: host is already an IP address", v.why)
+        self.assertIn("TLS skipped: plain http", v.why)
+        self.assertNotIn("DNS skipped (plain http", v.why)
+        self.assertEqual(v.strip[0]["reason"], "host is already an IP address, no DNS needed")
+
     def test_strip_marks_failed_skipped_and_not_run(self):
         v = verdict(dns_ok(), tcp_fail("REFUSED"))
         self.assertEqual([(s["layer"], s["state"]) for s in v.strip],
@@ -236,6 +299,65 @@ class PassAndStrip(unittest.TestCase):
         self.assertEqual(skipped.strip[2]["state"], "skipped")
 
 
+class PlatformCommandTests(unittest.TestCase):
+    """C9: pip-installable tool, isliye next-step commands platform ke hisaab se honi chahiye."""
+
+    def checks(self, results, platform):
+        with mock.patch("traceract.verdict.sys.platform", platform):
+            return " | ".join(verdict(*results).next_checks)
+
+    def test_windows_uses_powershell_tracert_and_curl_exe(self):
+        dns = self.checks([res("dns", "NXDOMAIN")], "win32")
+        self.assertIn("Resolve-DnsName a.com", dns)
+        self.assertNotIn("dig ", dns)
+        tcp = self.checks([dns_ok(), tcp_fail("TIMEOUT")], "win32")
+        self.assertIn("tracert <ip>", tcp)
+        http = self.checks([dns_ok(), tcp_ok(), tls_ok(), res("http", "TIMEOUT", data={"hops": [
+            {"url": "https://a.com/", "error": "TIMEOUT"}]})], "win32")
+        self.assertIn("curl.exe -v", http)
+
+    def test_posix_uses_dig_traceroute_and_curl(self):
+        dns = self.checks([res("dns", "NXDOMAIN")], "linux")
+        self.assertIn("dig a.com @8.8.8.8", dns)
+        self.assertNotIn("Resolve-DnsName", dns)
+        tcp = self.checks([dns_ok(), tcp_fail("TIMEOUT")], "linux")
+        self.assertIn("traceroute <ip>", tcp)
+        self.assertNotIn("tracert", tcp)
+        http = self.checks([dns_ok(), tcp_ok(), tls_ok(), res("http", "TIMEOUT", data={"hops": [
+            {"url": "https://a.com/", "error": "TIMEOUT"}]})], "linux")
+        self.assertIn("curl -v", http)
+        self.assertNotIn("curl.exe", http)
+
+    def test_posix_servfail_and_nodata_never_mention_windows_commands(self):
+        # dig +trace pehle "(WSL)" ke saath Windows-only tha; ab POSIX pe saaf dig.
+        servfail = self.checks([res("dns", "SERVFAIL")], "darwin")
+        self.assertIn("dig +trace a.com", servfail)
+        self.assertNotIn("WSL", servfail)
+        self.assertNotIn("Resolve-DnsName", servfail)
+        nodata = self.checks([res("dns", "NODATA")], "darwin")
+        self.assertIn("dig <host> ANY CNAME MX", nodata)
+        self.assertNotIn("Resolve-DnsName", nodata)
+
+    def test_windows_servfail_also_walks_the_delegation(self):
+        servfail = self.checks([res("dns", "SERVFAIL")], "win32")
+        self.assertIn("Resolve-DnsName a.com -Type NS", servfail)
+        self.assertNotIn("dig ", servfail)
+
+
+class BadCafileVerdictTests(unittest.TestCase):
+    """C1: galat --cafile ek input problem hai, site ke certificate ka verdict nahi."""
+
+    def test_tls_and_http_call_it_an_input_problem(self):
+        for layer in ("tls", "http"):
+            with self.subTest(layer=layer):
+                v = build_verdict([res(layer, "BAD_CAFILE", data={"hops": [], "cert": {}, "ip": "1.2.3.4"})],
+                                  [], parse_target("https://a.com"))
+                self.assertIn("--cafile", v.headline)
+                self.assertIn("input problem", v.why)
+                self.assertEqual(v.confidence, "high")
+                self.assertTrue(any("--cafile" in c for c in v.next_checks))
+
+
 class Coverage(unittest.TestCase):
     """Har error code jo koi layer bana sakti hai, uska apna verdict hona chahiye (generic fallback nahi)."""
     KINDS = {
@@ -243,10 +365,10 @@ class Coverage(unittest.TestCase):
         "tcp": ["REFUSED", "TIMEOUT", "UNREACHABLE", "MIXED", "NO_ADDRESS"],
         "tls": ["CERT_EXPIRED", "CERT_NOT_YET_VALID", "HOSTNAME_MISMATCH", "SELF_SIGNED", "SELF_SIGNED_IN_CHAIN",
                 "UNTRUSTED_ISSUER", "CERT_REVOKED", "HANDSHAKE_FAILED", "RESET", "TIMEOUT", "VERIFY_INCONCLUSIVE",
-                "NO_CONNECTION"],
+                "BAD_CAFILE", "NO_CONNECTION"],
         "http": ["HTTP_403", "HTTP_404", "HTTP_502", "HTTP_418", "TIMEOUT", "RESET", "EMPTY_RESPONSE",
                  "BAD_RESPONSE", "REDIRECT_LOOP", "TOO_MANY_REDIRECTS", "DNS_FAIL", "REFUSED", "BAD_REDIRECT",
-                 "UNFOLLOWED_REDIRECT"],
+                 "UNFOLLOWED_REDIRECT", "BAD_CAFILE"],
     }
     NO_CHECKS_OK = {"NO_ADDRESS", "NO_CONNECTION"}
 

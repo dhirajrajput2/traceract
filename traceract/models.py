@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 class Target:
     """User ke diye URL ka parsed, normalized form."""
 
-    original: str                      # user ne jo type kiya, as-is
+    original: str                      # user ne jo type kiya, par userinfo (user:pass@) hata ke (C7)
     scheme: str                        # "http" | "https"
     host: str                          # ASCII (punycode) host ya IP literal
     port: int

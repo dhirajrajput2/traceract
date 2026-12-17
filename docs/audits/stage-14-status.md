@@ -4,6 +4,7 @@
 > Do not rely on conversation history: a fresh session must be able to resume from here.
 >
 > **Source of truth for findings:** [`technical-audit.md`](technical-audit.md)
+> **Next stage (live):** [`stage-15-status.md`](stage-15-status.md)
 > **Staged plan:** [`../../ROADMAP.md`](../../ROADMAP.md)
 > **Actionable task list:** [`../../TODO.md`](../../TODO.md)
 
@@ -14,15 +15,17 @@
 | Field | Value |
 |---|---|
 | Stage | **14 — correctness hardening** |
+| Stage status | **COMPLETED** |
 | Baseline commit | `7600a8a` (`main`) |
-| Worktree state at audit end | clean (audit only created docs) |
+| Delivered commit | `6e4763d` (`Fix Stage 14 correctness and security issues`, pushed to `origin main`) |
+| Worktree state after commit | clean; local `HEAD` equals `origin/main` |
 | Implementation started | **Yes** |
-| Fixes complete | **6 / 6** (B1, B2, B3, B4, B5, B6) |
+| Fixes complete | **6 / 6** (B1, B2, B3, B4, B5, B6) + remediation F1/F2/F4/F7 |
 | Fixes in progress | **0** |
 | Fixes blocked | **0** |
 | Regression tests added | **69** (58 Stage 14 + 11 remediation) |
 | Last full suite run | 277 tests, 27.851 s, **OK** (2026-12-16, final after remediation) |
-| Last updated | 2026-12-16 (independent-review remediation F1/F2/F4/F7) |
+| Last updated | 2026-12-16 (committed; Stage 15 opened in [`stage-15-status.md`](stage-15-status.md)) |
 
 **Rule:** a fix is only `COMPLETED` when (a) code is changed, (b) at least one regression test covers it,
 (c) the full suite passes, and (d) this table and the fix section are updated with the command and result.
@@ -378,4 +381,4 @@ Stage 14 deliberately does **not** include these; they are tracked in `ROADMAP.m
 3. Find the first fix whose status is not `COMPLETED` in §1.
 4. Re-read that fix's section in `technical-audit.md` (§B1–§B6) for the exact repro and acceptance criteria.
 5. Implement test-first; run the suite; update this file and `TODO.md`.
-6. Do not start Stage 15 work until all six Stage 14 fixes are `COMPLETED` (or explicitly deferred here).
+6. Stage 14 is complete; Stage 15 work and its live state are in [`stage-15-status.md`](stage-15-status.md).

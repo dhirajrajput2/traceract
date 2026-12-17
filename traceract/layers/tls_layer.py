@@ -12,13 +12,15 @@ Concept (ye TLS ka asli trick hai):
 
 Limits (jaan-boojh ke likhe):
   * OpenSSL sirf PEHLI error batata hai. Cert expired AUR hostname galat ho toh ek hi dikhegi.
-  * Python 3.12 ka stdlib sirf leaf (server cert) deta hai, poori chain nahi. Chain dikhana v2 mein.
+  * Python 3.12 ka stdlib sirf leaf (server cert) deta hai, poori chain nahi. Python 3.13+ ka
+    `get_unverified_chain()` ho toh poori chain dikhti hai, warna output saaf bolta hai ki chain available nahi.
   * Sirf ek IP pe handshake hota hai (jo TCP layer mein connect hua tha).
 """
 from __future__ import annotations
 
 import hashlib
 import ipaddress
+import os
 import socket
 import ssl
 import time
@@ -29,6 +31,7 @@ from cryptography.hazmat.primitives.asymmetric import ec, ed448, ed25519, rsa
 from cryptography.x509.oid import ExtensionOID, NameOID
 
 from ..models import LayerResult, Target
+from . import tcp_layer
 
 LAYER = "tls"
 
@@ -137,6 +140,113 @@ def _set_budget(sock: socket.socket, deadline: float) -> None:
     sock.settimeout(left)
 
 
+class CAFileError(ValueError):
+    """`--cafile` bundle load nahi hui (C1). Ye user input ki galti hai, program ka bug nahi."""
+
+
+def load_verify_context(cafile: str | None = None) -> ssl.SSLContext:
+    """Verifying context; galat/empty PEM pe `CAFileError` (raw `ssl.SSLError` nahi).
+
+    `ssl.create_default_context(cafile=...)` missing/khali/malformed bundle pe `SSLError:
+    NO_CERTIFICATE_OR_CRL_FOUND` deta hai. Wo CLI tak internal error banke pahunchta tha ("this is a bug
+    in traceract"), jabki galat file user ne di hai -- isliye yahan saaf ValueError bana dete hain.
+    """
+    if not cafile:
+        return ssl.create_default_context()
+    try:
+        return ssl.create_default_context(cafile=cafile)
+    except OSError as exc:                 # ssl.SSLError bhi OSError hai; PermissionError bhi
+        if isinstance(exc, ssl.SSLError):
+            # `str(exc)` mein OpenSSL ka internal file:line aata hai; reason hi user ke liye kaafi hai.
+            detail = (getattr(exc, "reason", None) or "not a valid PEM certificate bundle")
+            detail = detail.replace("_", " ").lower()
+        else:
+            detail = getattr(exc, "strerror", None) or str(exc)
+        raise CAFileError(f"not a usable PEM CA bundle: {cafile} ({detail})") from None
+
+
+def check_cafile(path: str) -> None:
+    """CLI validation: bundle load ho sakti hai? Nahi to `CAFileError` (argparse exit 2).
+
+    Sirf "file maujood hai" kaafi nahi: khali ya PEM ke bajaye kuch aur file bhi user ki galti hai, aur wo
+    baad mein TLS layer ke andar `ssl.SSLError` banke "internal error" dikhati thi (C1).
+    """
+    load_verify_context(path)
+
+
+def server_name(host: str, host_is_ip: bool | None = None) -> str:
+    """`wrap_socket` ko dene wala `server_hostname` (C4).
+
+    IP literal bhi as-is jaata hai: verifying contexts (`check_hostname=True`) ke saath
+    `server_hostname=None` Python mein `ValueError: check_hostname requires server_hostname` deta hai, aur
+    IP-SAN verification hoti hi nahi. Address dene se OpenSSL IP SAN se match karta hai.
+
+    SNI phir bhi nahi jaata: OpenSSL IP literal ke liye SNI extension nahi bhejta (RFC 6066), isliye
+    `sni_sent=None` sach hai. Scoped IPv6 (`fe80::1%eth0`) se zone hata dete hain -- zone local routing
+    detail hai, certificate ki identity nahi.
+    """
+    if host_is_ip is None:
+        host_is_ip = tcp_layer.is_ip_literal(host)
+    return host.split("%", 1)[0] if host_is_ip else host
+
+
+def _public_bundle() -> str | None:
+    """Mozilla CA bundle ka path, agar available ho (C1).
+
+    Stdlib ke paas apna portable bundle nahi hota. `certifi` optional hai: installed ho to public bundle se
+    doosri koshish hoti hai, warna fallback skip hota hai aur verdict imaandari se bolta hai ki local trust
+    store chain nahi bana paya. Yeh koi naya dependency nahi hai (pyproject/requirements unchanged).
+    """
+    try:
+        import certifi
+    except ImportError:
+        return None
+    path = certifi.where()
+    return path if os.path.isfile(path) else None
+
+
+def _unverified_chain(tls: ssl.SSLSocket) -> tuple[list[dict] | None, bool]:
+    """Server ki bheji chain: (chain, api_available).
+
+    Python 3.13+ `get_unverified_chain()` deta hai; 3.12 pe API hi nahi hai. `api_available=False` ka matlab
+    "chain nahi mili" nahi, "yeh Python chain dikha hi nahi sakta" hai -- output yahi farq batata hai.
+    """
+    getter = getattr(tls, "get_unverified_chain", None)
+    if getter is None:
+        return None, False
+    try:
+        certs = getter()
+    except Exception:
+        return None, True
+    chain = []
+    for cert in certs or []:
+        try:
+            raw = cert.public_bytes()
+            try:
+                parsed = x509.load_der_x509_certificate(raw)
+            except ValueError:              # version ke hisaab se PEM aa sakta hai
+                parsed = x509.load_pem_x509_certificate(raw)
+            chain.append({"subject_cn": _name_attr(parsed.subject, NameOID.COMMON_NAME),
+                          "issuer_cn": _name_attr(parsed.issuer, NameOID.COMMON_NAME),
+                          "not_after": parsed.not_valid_after_utc.isoformat()})
+        except Exception:          # ek cert parse na ho to baaki chain na chhodo
+            continue
+    return (chain or None), True
+
+
+def _verifies_with(ip: str, target: Target, cafile: str, deadline: float) -> bool | None:
+    """Alag CA bundle se verify (C1). True/False, ya None jab budget khatam (matlab pata nahi chala)."""
+    if deadline - time.perf_counter() <= 0:
+        return None
+    try:
+        ctx = load_verify_context(cafile)
+        tls, _ = _handshake(ip, target.port, target.host, target.host_is_ip, ctx, deadline)
+        tls.close()
+        return True
+    except Exception:
+        return False
+
+
 def _handshake(ip: str, port: int, host: str, host_is_ip: bool, ctx: ssl.SSLContext, deadline: float):
     """TCP connect + TLS handshake. (ssl_socket, handshake_ms) ya exception.
 
@@ -144,14 +254,17 @@ def _handshake(ip: str, port: int, host: str, host_is_ip: bool, ctx: ssl.SSLCont
     hain: dono ko poora timeout dena layer budget ko ~2x tod deta tha. Isliye dono se pehle budget
     dobara napa jaata hai.
     """
-    family = socket.AF_INET6 if ":" in ip else socket.AF_INET
+    family, address = tcp_layer.socket_address(ip)
     raw = socket.socket(family, socket.SOCK_STREAM)
     try:
         _set_budget(raw, deadline)
-        raw.connect((ip, port))
+        raw.connect((address, port))
         _set_budget(raw, deadline)          # connect ke baad: handshake ko sirf bacha hua time
-        # SNI: IP literal pe SNI nahi bhejte (standard nahi hai), hostname pe bhejte hain.
-        tls = ctx.wrap_socket(raw, server_hostname=host, do_handshake_on_connect=False)
+        # C4: IP literal pe bhi asli address `server_hostname` jaata hai -- warna check_hostname=True
+        # contexts ValueError dete hain aur IP-SAN verification hoti hi nahi. OpenSSL IP literal ke liye
+        # SNI extension bhejta hi nahi (RFC 6066), isliye `sni_sent=None` phir bhi sach hai.
+        tls = ctx.wrap_socket(raw, server_hostname=server_name(host, host_is_ip),
+                              do_handshake_on_connect=False)
     except BaseException:
         raw.close()
         raise
@@ -176,6 +289,14 @@ def run(target: Target, timeout: float = 5.0, prior: list[LayerResult] | None = 
         return LayerResult(layer=LAYER, ok=False, error="NO_CONNECTION: TCP gave no connected IP",
                            error_kind="NO_CONNECTION")
 
+    # C1 + C4: verifying context pehle banao. Galat --cafile file network se pehle hi saaf fail ho jaati hai
+    # (warna raw SSLError CLI tak "internal error" banke pahunchta tha).
+    try:
+        strict = load_verify_context(cafile)
+    except CAFileError as exc:
+        return LayerResult(layer=LAYER, ok=False, data={"ip": ip},
+                           error=f"BAD_CAFILE: {exc}", error_kind="BAD_CAFILE")
+
     # ---- Pass 1: verify OFF -> cert aur connection details nikalo ----
     loose = ssl.create_default_context()
     loose.check_hostname = False          # pehle check_hostname off, tabhi verify_mode NONE set ho sakta hai
@@ -192,14 +313,17 @@ def run(target: Target, timeout: float = 5.0, prior: list[LayerResult] | None = 
     try:
         der = tls.getpeercert(binary_form=True)
         cipher = tls.cipher()
+        chain, chain_api = _unverified_chain(tls)
         data = {
             "ip": ip,
             "handshake_ms": hs_ms,
             "tls_version": tls.version(),
             "cipher": {"name": cipher[0], "protocol": cipher[1], "bits": cipher[2]},
             "alpn": tls.selected_alpn_protocol(),
-            "sni_sent": target.host,
+            "sni_sent": None if target.host_is_ip else target.host,
             "cert": parse_cert(der, target.host) if der else None,
+            "chain": chain,
+            "chain_api": chain_api,
         }
     finally:
         tls.close()
@@ -208,7 +332,6 @@ def run(target: Target, timeout: float = 5.0, prior: list[LayerResult] | None = 
     # Pass 2 ek NAYA connection hai. Network flaky ho toh wo atak sakta hai, aur wo "cert kharab hai"
     # nahi, "verdict nahi mil paya" hai. Isliye non-cert errors pe ek baar retry, phir bhi na bane toh
     # VERIFY_INCONCLUSIVE (cert ka data bacha rehta hai, par koi jhootha cert-verdict nahi).
-    strict = ssl.create_default_context(cafile=cafile) if cafile else ssl.create_default_context()
     last_kind, last_message = "ERROR", ""
     for _attempt in range(2):
         if deadline - time.perf_counter() <= 0:
@@ -224,6 +347,14 @@ def run(target: Target, timeout: float = 5.0, prior: list[LayerResult] | None = 
             kind, message = classify_exc(exc)
             data["verified"] = False
             data["verify_error"] = {"kind": kind, "message": message}
+            # C1: codes 20/21 kabhi kabhi is machine ke trust store ki galti hoti hai, cert ki nahi.
+            # User ka --cafile pehle hi use ho chuka hai; warna public bundle se ek extra koshish.
+            if kind == "UNTRUSTED_ISSUER" and not cafile and exc.verify_code in (20, 21):
+                bundle = _public_bundle()
+                if bundle:
+                    alt = _verifies_with(ip, target, bundle, deadline)
+                    if alt is not None:
+                        data["public_bundle_ok"] = alt
             return LayerResult(layer=LAYER, ok=False, duration_ms=_ms(started), data=data,
                                error=f"{kind}: {message}", error_kind=kind)
         except Exception as exc:                          # network/handshake problem: ek baar aur try

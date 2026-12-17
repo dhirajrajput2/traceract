@@ -60,7 +60,8 @@ def _tls_lines(r: LayerResult) -> list[str]:
     if d.get("tls_version"):
         c = d["cipher"]
         lines.append(f"version      {d['tls_version']}   cipher {c['name']} ({c['bits']} bit)   alpn {d.get('alpn')}")
-        lines.append(f"handshake    {d['handshake_ms']} ms   via {d['ip']}   sni {d['sni_sent']}")
+        sni = d.get("sni_sent") or "none (IP target)"
+        lines.append(f"handshake    {d['handshake_ms']} ms   via {d['ip']}   sni {sni}")
     cert = d.get("cert")
     if cert:
         lines.append(f"subject      {cert['subject_cn']}")
@@ -70,6 +71,14 @@ def _tls_lines(r: LayerResult) -> list[str]:
         lines.append(f"SAN          {shown or '(none)'}   matches host: {'yes' if cert['san_matches_host'] else 'NO'}")
         lines.append(f"validity     {cert['not_before'][:10]} -> {cert['not_after'][:10]}   ({cert['days_left']} days left)")
         lines.append(f"key          {cert['key_type']} {cert['key_bits']}   sig {cert['signature_algorithm']}")
+    chain = d.get("chain")
+    if chain:
+        lines.append("chain        " + " -> ".join(c.get("subject_cn") or "?" for c in chain))
+    elif d.get("chain_api") is False:
+        lines.append("chain        not available on this Python (chain API needs 3.13+)")
+    if d.get("public_bundle_ok") is not None:
+        lines.append("public CA    " + ("chain verifies" if d["public_bundle_ok"]
+                                        else "also cannot verify this chain"))
     if d.get("verified") is True:
         lines.append("verified     yes (trusted by this machine's CA store)")
     elif d.get("verified") is False:
@@ -105,6 +114,8 @@ def _http_lines(r: LayerResult) -> list[str]:
         if h["status"] >= 400 and h.get("body_snippet"):
             snippet = " ".join(h["body_snippet"].split())[:140]
             lines.append(f"        body: {snippet}")
+        elif h.get("body_note"):
+            lines.append(f"        body: {h['body_note']}")
     for w in d.get("warnings", []):
         lines.append("WARNING      " + w)
     return lines
