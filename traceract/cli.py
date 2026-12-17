@@ -5,6 +5,7 @@ import argparse
 import json
 import math
 import os
+import re
 import sys
 from contextlib import nullcontext
 from dataclasses import asdict
@@ -111,6 +112,22 @@ def _write_output(path: str, text: str, label: str) -> bool:
     return True
 
 
+def _trace_command(argv: list[str] | None) -> str:
+    """Stage 16: exact invocation for the final 'Verify:' step."""
+    if argv is not None:
+        parts = ["trace", *argv]
+    else:
+        raw = list(sys.argv)
+        prog = raw[0].replace("\\", "/")
+        if prog.endswith("__main__.py"):
+            parts = ["python", "-m", "traceract", *raw[1:]]
+        else:
+            parts = [os.path.basename(raw[0]), *raw[1:]]
+    # C7: userinfo (user:secret@) must never be written to output/reports.
+    parts = [re.sub(r"(?i)(https?://)[^/\s@]*@", r"\1", p) for p in parts]
+    return " ".join(f'"{p}"' if any(c.isspace() for c in p) else p for p in parts)
+
+
 def _run(argv: list[str] | None = None) -> int:
     # Windows ke purane console pe unicode (punycode wale hosts etc.) print crash na kare.
     for stream in (sys.stdout, sys.stderr):
@@ -148,7 +165,7 @@ def _run(argv: list[str] | None = None) -> int:
     if args.upstream and any(r.layer == "http" and not r.ok and r.error_kind == "HTTP_502" for r in results):
         up_host, up_port = args.upstream
         upstream = tcp_layer.probe(up_host, up_port, args.timeout)
-    verdict = build_verdict(results, evidence, target, upstream=upstream)
+    verdict = build_verdict(results, evidence, target, upstream=upstream, command=_trace_command(argv))
 
     if args.details:
         console.print("[bold]DETAILS[/bold]  [dim](every layer, in full)[/dim]")

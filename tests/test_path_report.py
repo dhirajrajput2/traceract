@@ -153,7 +153,7 @@ class ReportTests(unittest.TestCase):
         self.assertIn("confidence: low", md)
         self.assertIn("Guess only (firewall)", md)
         self.assertIn("Firewall??", md)
-        self.assertIn("1. Try from another network", md)
+        self.assertIn("Next steps (read-only", md)
 
     def test_pipes_in_values_are_escaped(self):
         ev = [Evidence("x", "waf", "http", "body | matches", "high", "a|b")]

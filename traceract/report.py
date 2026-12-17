@@ -67,22 +67,28 @@ def to_markdown(target: Target, results: list[LayerResult], evidence: list[Evide
         out += [sanitize_text(verdict.why, keep_newlines=True), ""]
     if verdict.based_on:
         out += ["Based on:"] + [f"- {sanitize_text(b)}" for b in verdict.based_on] + [""]
-    if verdict.next_checks:
-        out += ["Next checks:"] + [f"{i}. {sanitize_text(c)}"
-                                   for i, c in enumerate(verdict.next_checks, 1)] + [""]
     if verdict.evidence:
         out += ["Evidence:"] + [f"- {sanitize_text(e)}" for e in verdict.evidence] + [""]
     if verdict.likely_causes:
         out += ["Likely causes:"] + [f"- {sanitize_text(c)}" for c in verdict.likely_causes] + [""]
-    if verdict.next_steps:
-        out += ["Next steps (read-only, not run by traceract):"]
-        for i, st in enumerate(verdict.next_steps, 1):
-            if isinstance(st, dict):
+    cmd_steps = [s for s in verdict.next_steps
+                 if isinstance(s, dict) and s.get("command") and not s.get("label")]
+    verify_steps = [s for s in verdict.next_steps
+                    if isinstance(s, dict) and s.get("command") and s.get("label")]
+    if cmd_steps or verdict.next_checks or verify_steps:
+        out.append("Next steps (read-only, not run by traceract):")
+        if cmd_steps:
+            for i, st in enumerate(cmd_steps, 1):
                 cmd = sanitize_text(str(st.get("command", "")))
                 expect = sanitize_text(str(st.get("expect", "")))
-            else:
-                cmd, expect = sanitize_text(str(st)), ""
-            out.append(f"{i}. `{cmd}`" + (f" — expect: {expect}" if expect else ""))
+                out.append(f"{i}. `{cmd}`" + (f" — expect: {expect}" if expect else ""))
+        elif verdict.next_checks:
+            out += [f"{i}. {sanitize_text(c)}" for i, c in enumerate(verdict.next_checks, 1)]
+        for st in verify_steps:
+            label = sanitize_text(str(st.get("label") or "Verify:"))
+            cmd = sanitize_text(str(st.get("command", "")))
+            expect = sanitize_text(str(st.get("expect", "")))
+            out.append(f"{label} `{cmd}`" + (f" — expect: {expect}" if expect else ""))
         out.append("")
     if verdict.notes:
         out += ["Notes:"] + [f"- {sanitize_text(n)}" for n in verdict.notes] + [""]

@@ -210,15 +210,28 @@ def render_verdict(v) -> None:
         for c in causes:
             console.print(f"    - {escape(sanitize_text(str(c)))}")
     steps = getattr(v, "next_steps", None)
-    if isinstance(steps, list) and steps:
+    steps = steps if isinstance(steps, list) else []
+    checks = getattr(v, "next_checks", None)
+    checks = checks if isinstance(checks, list) else []
+    cmd_steps = [s for s in steps if isinstance(s, dict) and s.get("command") and not s.get("label")]
+    verify_steps = [s for s in steps if isinstance(s, dict) and s.get("command") and s.get("label")]
+    if cmd_steps or checks or verify_steps:
         console.print("  [bold]next steps (read-only, run yourself):[/bold]")
-        for i, st in enumerate(steps, 1):
-            cmd = sanitize_text(str(st.get("command", ""))) if isinstance(st, dict) else sanitize_text(str(st))
-            console.print(f"    {i}. [cyan]{escape(cmd)}[/cyan]")
-            if isinstance(st, dict) and st.get("expect"):
+        if cmd_steps:
+            for i, st in enumerate(cmd_steps, 1):
+                cmd = sanitize_text(str(st.get("command", "")))
+                console.print(f"    {i}. [cyan]{escape(cmd)}[/cyan]")
+                if st.get("expect"):
+                    console.print(f"       [dim]expect: {escape(sanitize_text(str(st['expect'])))}[/dim]")
+        elif checks:
+            for i, c in enumerate(checks, 1):
+                console.print(f"    {i}. {escape(sanitize_text(str(c)))}")
+        for st in verify_steps:
+            label = sanitize_text(str(st.get("label") or "Verify:"))
+            cmd = sanitize_text(str(st.get("command", "")))
+            console.print(f"    [bold]{escape(label)}[/bold] [cyan]{escape(cmd)}[/cyan]")
+            if st.get("expect"):
                 console.print(f"       [dim]expect: {escape(sanitize_text(str(st['expect'])))}[/dim]")
-    for i, c in enumerate(v.next_checks, 1):
-        console.print(f"  [cyan]next {i}:[/cyan] {escape(sanitize_text(c))}")
     for n in v.notes:
         console.print(f"  [yellow]note:[/yellow] {escape(sanitize_text(n))}")
     console.print()

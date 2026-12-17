@@ -301,7 +301,7 @@ class CliTests(unittest.TestCase):
     def test_failure_summary_says_where_how_sure_and_what_next(self):
         code, text, _ = self.run_cli(f"http://127.0.0.1:{closed_port()}/")
         self.assertEqual(code, 1)
-        for word in ("BROKE AT TCP", "How sure about the cause", "Check next", "not run"):
+        for word in ("BROKE AT TCP", "How sure about the cause", "Next steps", "not run"):
             self.assertIn(word, text)
         self.assertNotIn("ALL GOOD", text)
         self.assertNotIn("IN FRONT OF THE SITE", text)              # HTTP chala hi nahi: khali section nahi

@@ -301,6 +301,28 @@ def _list_attr(obj, name: str) -> list:
     return value if isinstance(value, list) else []
 
 
+def _render_steps(lines: list[Text], steps: list, checks: list) -> None:
+    """Unified Next steps: commands first, old checks only if no commands, Verify last."""
+    cmd_steps = [s for s in steps if isinstance(s, dict) and s.get("command") and not s.get("label")]
+    verify_steps = [s for s in steps if isinstance(s, dict) and s.get("command") and s.get("label")]
+    if not (cmd_steps or checks or verify_steps):
+        return
+    lines.append(Text("Next steps (read-only, run yourself):", style="bold"))
+    if cmd_steps:
+        for i, st in enumerate(cmd_steps, 1):
+            lines.append(Text(f"  {i}. {sanitize_text(str(st.get('command', '')))}"))
+            if st.get("expect"):
+                lines.append(Text(f"     expect: {sanitize_text(str(st['expect']))}", style="dim"))
+    elif checks:
+        for i, step in enumerate(checks, 1):
+            lines.append(Text(f"  {i}. {sanitize_text(str(step))}"))
+    for st in verify_steps:
+        lines.append(Text.assemble((f"{sanitize_text(str(st.get('label') or 'Verify:'))} ", "bold"),
+                                   (sanitize_text(str(st.get("command", ""))), "")))
+        if st.get("expect"):
+            lines.append(Text(f"     expect: {sanitize_text(str(st['expect']))}", style="dim"))
+
+
 def result_box(v, results: list[LayerResult], elapsed_ms: float | None = None) -> Panel:
     """Ek chhota box: kya hua, kitna pakka, agla kadam. Poori detail --details mein."""
     lines: list[Text] = []
@@ -312,6 +334,7 @@ def result_box(v, results: list[LayerResult], elapsed_ms: float | None = None) -
             h = http.data["hops"][-1]
             final = sanitize_text(f"  final answer: {h['status']} {h.get('reason') or ''}").rstrip()
         lines.append(Text.assemble(("ALL GOOD", "bold green"), (f"{final}   (total {fmt_time(total)})", "")))
+        _render_steps(lines, _list_attr(v, "next_steps"), [])
         border = "green"
     else:
         lines.append(Text.assemble(("BROKE AT ", "bold red"), ((v.failed_layer or "?").upper(), "bold red")))
@@ -322,7 +345,6 @@ def result_box(v, results: list[LayerResult], elapsed_ms: float | None = None) -
             lines.append(Text.assemble(("Why: ", "bold"), sanitize_text(first_sentence(v.why))))
         evidence = _list_attr(v, "evidence")
         causes = _list_attr(v, "likely_causes")
-        steps = _list_attr(v, "next_steps")
         if evidence:
             lines.append(Text("Evidence:", style="bold"))
             for e in evidence[:4]:
@@ -331,20 +353,7 @@ def result_box(v, results: list[LayerResult], elapsed_ms: float | None = None) -
             lines.append(Text("Likely causes:", style="bold"))
             for c in causes[:3]:
                 lines.append(Text(f"  - {sanitize_text(str(c))}"))
-        if steps:
-            lines.append(Text("Next steps (read-only, run yourself):", style="bold"))
-            for i, st in enumerate(steps[:3], 1):
-                cmd = sanitize_text(str(st.get("command", ""))) if isinstance(st, dict) else sanitize_text(str(st))
-                expect = sanitize_text(str(st.get("expect", ""))) if isinstance(st, dict) else ""
-                lines.append(Text(f"  {i}. {cmd}"))
-                if expect:
-                    lines.append(Text(f"     expect: {expect}", style="dim"))
-        if v.next_checks:
-            lines.append(Text("Check next:", style="bold"))
-            for i, step in enumerate(v.next_checks[:3], 1):
-                lines.append(Text(f"  {i}. {sanitize_text(step)}"))
-            if len(v.next_checks) > 3:
-                lines.append(Text(f"  (+{len(v.next_checks) - 3} more with --details)", style="dim"))
+        _render_steps(lines, _list_attr(v, "next_steps"), _list_attr(v, "next_checks"))
         border = "red"
     for note in v.notes[:3]:
         lines.append(Text.assemble(("Heads-up: ", "bold yellow"), sanitize_text(note)))
