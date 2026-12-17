@@ -219,7 +219,7 @@ def _fetch(url: str, pinned_ip: str | None, deadline: float, ctx: ssl.SSLContext
     peer = sock.getpeername()[0]
 
     try:
-        conn = (http.client.HTTPSConnection(host, port, timeout=_budget(deadline)) if https
+        conn = (http.client.HTTPSConnection(host, port, timeout=_budget(deadline), context=ctx) if https
                 else http.client.HTTPConnection(host, port, timeout=_budget(deadline)))
     except BaseException:
         sock.close()

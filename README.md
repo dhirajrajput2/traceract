@@ -12,7 +12,7 @@ happens inside a CDN. It only reports what the path shows, and says how sure it 
 
 ## Quick start
 
-Requires **Python 3.11 or newer**. Free and open source under the MIT license.
+Requires **Python 3.10 or newer**. Free and open source under the MIT license.
 
 Install [pipx](https://pipx.pypa.io/) first:
 
@@ -61,7 +61,7 @@ python -m traceract --web [--port 8765]
 | option | meaning |
 |---|---|
 | `url` | `https://example.com`, `example.com` (https assumed), `http://host:8080/path`, `https://[::1]:8443/`; a trailing DNS root dot is normalized (`www.python.org.` is `www.python.org`) |
-| `--version` | print the traceract version (`traceract 0.1.0`) and exit |
+| `--version` | print the traceract version (`traceract 0.1.1`) and exit |
 | `--timeout` | shared wall-clock budget per layer in seconds, `0 < t <= 300` (default 5). Everything a layer does shares it: DNS A/AAAA plus the NS walk, all TCP attempts, both TLS handshakes, every redirect hop. A full run is **not** strictly bounded to 4×: the budget is cooperative (not a watchdog), and name resolution (`getaddrinfo`) has no portable timeout in the stdlib. Slow paths need `--timeout 20`. |
 | `--cafile FILE` | PEM CA bundle used for TLS verification, for a private or enterprise CA. The file is validated when the options are parsed: a missing, empty, unreadable or non-PEM file is an input error (exit code `2`) naming the file, and never silently falls back to the system trust store. There is no flag to disable verification. |
 | `--upstream HOST:PORT` | run this on the server: when the trace ends in HTTP 502, traceract makes one read-only TCP connect to this upstream and reports whether it is reachable (refused, timed out, ok) in the verdict. |

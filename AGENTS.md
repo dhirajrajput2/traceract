@@ -38,7 +38,7 @@ Rules for every session:
 ## Commands
 
 - Use the existing venv: `.venv\Scripts\python.exe` (Windows) or `.venv/bin/python` (Linux/macOS). Python 3.12 is
-  installed; `pyproject.toml` requires >= 3.11.
+  installed; `pyproject.toml` requires >= 3.10.
 - Full suite: `python -m unittest discover -s tests -t .` (338 tests, ~30 s after Stage 15 remediation).
 - One test: `python -m unittest tests.test_detect.DetectTests.test_cloudflare_real_output`
 - Always run from the repo root with `-t .`: `tests/` is a package and files import `from tests.test_http import Handler`.

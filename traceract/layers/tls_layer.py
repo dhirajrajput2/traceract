@@ -144,6 +144,9 @@ class CAFileError(ValueError):
     """`--cafile` bundle load nahi hui (C1). Ye user input ki galti hai, program ka bug nahi."""
 
 
+_DEFAULT_VERIFY_CONTEXT: ssl.SSLContext | None = None
+
+
 def load_verify_context(cafile: str | None = None) -> ssl.SSLContext:
     """Verifying context; galat/empty PEM pe `CAFileError` (raw `ssl.SSLError` nahi).
 
@@ -152,7 +155,11 @@ def load_verify_context(cafile: str | None = None) -> ssl.SSLContext:
     in traceract"), jabki galat file user ne di hai -- isliye yahan saaf ValueError bana dete hain.
     """
     if not cafile:
-        return ssl.create_default_context()
+        # System trust store load karna mehnga hai aur har layer/run mein wahi default chahiye.
+        global _DEFAULT_VERIFY_CONTEXT
+        if _DEFAULT_VERIFY_CONTEXT is None:
+            _DEFAULT_VERIFY_CONTEXT = ssl.create_default_context()
+        return _DEFAULT_VERIFY_CONTEXT
     try:
         return ssl.create_default_context(cafile=cafile)
     except OSError as exc:                 # ssl.SSLError bhi OSError hai; PermissionError bhi
@@ -298,7 +305,8 @@ def run(target: Target, timeout: float = 5.0, prior: list[LayerResult] | None = 
                            error=f"BAD_CAFILE: {exc}", error_kind="BAD_CAFILE")
 
     # ---- Pass 1: verify OFF -> cert aur connection details nikalo ----
-    loose = ssl.create_default_context()
+    # Verify-off pass ko CA store ki zaroorat hi nahi; create_default_context() default certs load karta hai.
+    loose = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
     loose.check_hostname = False          # pehle check_hostname off, tabhi verify_mode NONE set ho sakta hai
     loose.verify_mode = ssl.CERT_NONE
     loose.set_alpn_protocols(["h2", "http/1.1"])

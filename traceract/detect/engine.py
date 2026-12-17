@@ -21,6 +21,7 @@ Signature file format:
 from __future__ import annotations
 
 import re
+from functools import lru_cache
 from pathlib import Path
 
 import yaml
@@ -71,12 +72,13 @@ def _check_rule(rule: dict, where: str) -> dict:
     return compiled
 
 
-def load_signatures(directory: Path | str | None = None) -> list[dict]:
-    directory = Path(directory) if directory else SIGNATURE_DIR
-    files = sorted(directory.glob("*.yaml"))
+@lru_cache(maxsize=16)
+def _load_signatures(directory: str) -> list[dict]:
+    path_dir = Path(directory)
+    files = sorted(path_dir.glob("*.yaml"))
     if not files:
         # Installed package mein package-data chhoot gaya ho toh yahi hota hai: "koi CDN nahi mila" jaisa jhoot nahi
-        raise SignatureError(f"no signature files (*.yaml) found in {directory}")
+        raise SignatureError(f"no signature files (*.yaml) found in {path_dir}")
     sigs = []
     for path in files:
         try:
@@ -100,6 +102,11 @@ def load_signatures(directory: Path | str | None = None) -> list[dict]:
         rules = [_check_rule(r, f"{path.name} rule {i + 1}") for i, r in enumerate(rules_doc)]
         sigs.append({"component": component, "role": role, "rules": rules, "file": path.name})
     return sigs
+
+
+def load_signatures(directory: Path | str | None = None) -> list[dict]:
+    directory = Path(directory) if directory else SIGNATURE_DIR
+    return _load_signatures(str(directory))
 
 
 def _observations(results: list[LayerResult]):

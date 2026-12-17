@@ -1,14 +1,56 @@
 """Packaging ke guards: jo cheezein chupchap toot jaati hain (signatures ka package-data, dependencies ka sync)."""
 import re
 import tempfile
-import tomllib
 import unittest
 from pathlib import Path
+
+try:
+    import tomllib
+except ModuleNotFoundError:  # Python 3.10 (tomllib stdlib mein 3.11 se hai)
+    tomllib = None
 
 from traceract.detect.engine import SIGNATURE_DIR, SignatureError, load_signatures
 
 ROOT = Path(__file__).resolve().parent.parent
-PYPROJECT = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+
+
+def _load_toml(text):
+    if tomllib is not None:
+        return tomllib.loads(text)
+    # Python 3.10 ke liye chhota fallback: sirf pyproject.toml ka wo subset jo ye tests padhte hain
+    # (sections, string/array values, multiline arrays, comments).
+    root, table, lines, i = {}, None, text.splitlines(), 0
+    while i < len(lines):
+        line = lines[i].strip()
+        i += 1
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("[") and line.endswith("]"):
+            table = root
+            for part in line[1:-1].split("."):
+                table = table.setdefault(part.strip(), {})
+            continue
+        key, sep, value = line.partition("=")
+        if not sep:
+            continue
+        key = key.strip().strip('"')
+        value = value.strip()
+        while value.startswith("[") and not value.endswith("]"):
+            value += " " + lines[i].strip()
+            i += 1
+        value = value.split(" #", 1)[0].strip()
+        if value.startswith("[") and value.endswith("]"):
+            items = [v.strip().strip('"') for v in value[1:-1].split(",") if v.strip()]
+            parsed = items
+        elif value.startswith(('"', "'")) and value.endswith(value[0]):
+            parsed = value[1:-1]
+        else:
+            parsed = value
+        table[key] = parsed
+    return root
+
+
+PYPROJECT = _load_toml((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
 
 
 def names(specs):
