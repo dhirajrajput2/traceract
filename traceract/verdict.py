@@ -313,7 +313,7 @@ def _tcp(r: LayerResult, ev: list[Evidence], host: str) -> _Finding:
                 "A firewall or security group is rejecting with RST instead of silently dropping",
                 "The URL uses the wrong port or scheme"],
             next_steps=[_listen_step(port), _connect_step(host, port)],
-            verify_expect="the port still refuses (or connects once the service is started)")
+            verify_expect="TCP shows OK")
     if k == "TIMEOUT":
         private = bool(ips) and all(ipaddress.ip_address(i).is_private for i in ips)
         extra = (" These are private addresses (RFC 1918): unreachable unless you are on that network or VPN."
@@ -337,7 +337,7 @@ def _tcp(r: LayerResult, ev: list[Evidence], host: str) -> _Finding:
             likely_causes=causes,
             next_steps=[_connect_step(host, port),
                         _step(_trace_cmd(host), "hops that stop answering show where packets are dropped")],
-            verify_expect="the same timeout (or connects once the firewall/route is fixed)")
+            verify_expect="TCP shows OK")
     if k == "UNREACHABLE":
         v6 = " An IPv6 address without working IPv6 connectivity gives exactly this." if any(":" in i for i in ips) else ""
         return _Finding(
@@ -379,7 +379,7 @@ def _tls(r: LayerResult, ev: list[Evidence], host: str, port: int = 443) -> _Fin
                 "An old certificate is still served by one server behind a load balancer",
                 f"This probe checked {ip} only; other IPs of the host may differ"],
             next_steps=[_cert_step(host, port), _curl_step(host, port)],
-            verify_expect="the same expired-certificate verdict (or TLS verified after renewal)")
+            verify_expect="the certificate verifies")
     if k == "CERT_NOT_YET_VALID":
         return _Finding(
             "Certificate is not valid yet",
@@ -402,7 +402,7 @@ def _tls(r: LayerResult, ev: list[Evidence], host: str, port: int = 443) -> _Fin
                 "DNS points at a server serving a different site",
                 "The wildcard is too shallow (*.a.com does not cover x.y.a.com)"],
             next_steps=[_cert_step(host, port), _curl_step(host, port)],
-            verify_expect="the same hostname-mismatch verdict (or TLS verified after the certificate/SAN fix)")
+            verify_expect="the certificate verifies")
     if k == "SELF_SIGNED":
         return _Finding(
             "Certificate is self-signed",
@@ -415,7 +415,7 @@ def _tls(r: LayerResult, ev: list[Evidence], host: str, port: int = 443) -> _Fin
                 "The server uses a self-signed certificate (common on dev/test servers)",
                 "No public or corporate CA issued the certificate"],
             next_steps=[_cert_step(host, port, show_chain=True), _curl_step(host, port)],
-            verify_expect="the same verification failure (or TLS verified after the chain/CA fix)")
+            verify_expect="the certificate verifies")
     if k == "SELF_SIGNED_IN_CHAIN":
         return _Finding(
             "Certificate chain ends at an untrusted root",
@@ -430,7 +430,7 @@ def _tls(r: LayerResult, ev: list[Evidence], host: str, port: int = 443) -> _Fin
             next_steps=[_cert_step(host, port, show_chain=True), _curl_step(host, port),
                         _step(f"trace --cafile <ca-bundle.pem> {_url_for(host, port)}",
                               "TLS verifies if the corporate root CA is in the bundle")],
-            verify_expect="the same verification failure (or TLS verified after the chain/CA fix)")
+            verify_expect="the certificate verifies")
     if k == "UNTRUSTED_ISSUER":
         if d.get("public_bundle_ok") is True:
             # C1: public bundle se chain ban gayi -> problem is machine ke trust store ki hai, cert ki nahi.
@@ -452,7 +452,7 @@ def _tls(r: LayerResult, ev: list[Evidence], host: str, port: int = 443) -> _Fin
                 next_steps=[_curl_step(host, port), _cert_step(host, port, show_chain=True),
                             _step(f"trace --cafile <ca-bundle.pem> {_url_for(host, port)}",
                                   "TLS verifies if the bundle contains the missing root CA")],
-                verify_expect="the same verification failure (or TLS verified after the chain/CA fix)")
+                verify_expect="the certificate verifies")
         bundle_note = (" A public CA bundle also could not verify it, which points at the served chain (for "
                        "example a missing intermediate) rather than only at this machine's store."
                        if d.get("public_bundle_ok") is False else "")
@@ -474,7 +474,7 @@ def _tls(r: LayerResult, ev: list[Evidence], host: str, port: int = 443) -> _Fin
             next_steps=[_cert_step(host, port, show_chain=True), _curl_step(host, port),
                         _step(f"trace --cafile <ca-bundle.pem> {_url_for(host, port)}",
                               "TLS verifies if the missing CA root is in the bundle")],
-            verify_expect="the same verification failure (or TLS verified after the chain/CA fix)")
+            verify_expect="the certificate verifies")
     if k == "CERT_REVOKED":
         return _Finding("Certificate was revoked", "The issuing CA revoked this certificate.", "high", [],
                         ["Replace the certificate"])
@@ -670,7 +670,7 @@ def _http_status(status: int, reason: str, ev: list[Evidence], upstream: dict | 
                         "The app behind the proxy failed while handling the request (crash, restart, bad HTTP "
                         "reply, wrong Host/SNI)"],
                     next_steps=up_steps,
-                    verify_expect=f"the 502 verdict reappears with upstream {up_target} reported reachable")
+                    verify_expect="HTTP no longer returns 502 and the --upstream probe connects")
             where = f" at {', '.join(edges)}" if edges else ""
             return _Finding(
                 f"Upstream {up_target} is unreachable ({reason_txt})",
@@ -689,8 +689,7 @@ def _http_status(status: int, reason: str, ev: list[Evidence], upstream: dict | 
                     "Other possibility: the backend is down/on the wrong port, or the proxy points at a "
                     "different upstream address"],
                 next_steps=up_steps,
-                verify_expect=f"the 502 verdict reappears with upstream {up_target} still unreachable (or the "
-                              "upstream reachable once fixed)")
+                verify_expect="HTTP no longer returns 502 and the --upstream probe connects")
         up_causes = ["The upstream/backend service is down, crashed, or not listening on the configured port",
                      "The proxy points at the wrong upstream host/port or protocol (HTTP vs HTTPS)"]
         up_steps = [_step(f"trace --upstream <backend-host>:<backend-port> {_url_for(host, port, scheme)}",
@@ -708,7 +707,7 @@ def _http_status(status: int, reason: str, ev: list[Evidence], upstream: dict | 
                 likely_causes=(["No proxy/CDN was identified; the origin app may send 502 itself, or a hidden "
                                 "proxy is in front"] + up_causes),
                 next_steps=up_steps + [_curl_step(host, port, scheme)],
-                verify_expect="the same 502 verdict reappears (or the upstream probe now shows a reachable backend)")
+                verify_expect="HTTP no longer returns 502 and the --upstream probe connects")
         return _Finding(
             f"Bad gateway (502) at {', '.join(edges)}: the origin gave it a bad reply",
             f"{', '.join(edges)} answered, but its upstream returned an invalid reply or closed the connection. "
@@ -719,7 +718,7 @@ def _http_status(status: int, reason: str, ev: list[Evidence], upstream: dict | 
             evidence=base_evidence,
             likely_causes=up_causes + ["The edge is alive; the failure is on the leg behind it"],
             next_steps=up_steps + [_curl_step(host, port, scheme)],
-            verify_expect="the same 502 verdict reappears (or the upstream probe now shows a reachable backend)")
+            verify_expect="HTTP no longer returns 502 and the --upstream probe connects")
     if status == 503:
         return _Finding(
             f"Service unavailable (503){via}",
