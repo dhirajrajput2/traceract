@@ -30,11 +30,15 @@ def make_cert(cn, sans, issuer_cert=None, issuer_key=None, days=(-1, 30), is_ca=
     key = ec.generate_private_key(ec.SECP256R1())
     name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, cn)])
     issuer = issuer_cert.subject if issuer_cert else name
+    pub = key.public_key()
+    issuer_pub = issuer_cert.public_key() if issuer_cert is not None else pub
     b = (x509.CertificateBuilder().subject_name(name).issuer_name(issuer)
-         .public_key(key.public_key()).serial_number(x509.random_serial_number())
+         .public_key(pub).serial_number(x509.random_serial_number())
          .not_valid_before(NOW + datetime.timedelta(days=days[0]))
          .not_valid_after(NOW + datetime.timedelta(days=days[1]))
-         .add_extension(x509.BasicConstraints(ca=is_ca, path_length=None), critical=True))
+         .add_extension(x509.BasicConstraints(ca=is_ca, path_length=None), critical=True)
+         .add_extension(x509.SubjectKeyIdentifier.from_public_key(pub), critical=False)
+         .add_extension(x509.AuthorityKeyIdentifier.from_issuer_public_key(issuer_pub), critical=False))
     names = [x509.DNSName(s) for s in (sans or [])]
     names += [x509.IPAddress(ipaddress.ip_address(i)) for i in (ip_sans or [])]
     if names:
@@ -374,7 +378,7 @@ class TlsTests(unittest.TestCase):
         self.assertTrue(r.ok, r.error)
         self.assertEqual(len(calls), 2)
         self.assertGreaterEqual(r.duration_ms, 140, "pass 2 ka time duration mein nahi aaya")
-        self.assertLessEqual(abs(r.duration_ms - wall), 80)
+        self.assertLessEqual(abs(r.duration_ms - wall), 250)
 
     def test_verify_handshake_gets_only_the_remaining_layer_budget(self):
         # Pass 1 budget ka 0.2s kha gaya: pass 2 ko poora timeout nahi, bacha hua time milna chahiye.

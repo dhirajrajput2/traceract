@@ -35,10 +35,19 @@ class TcpTests(unittest.TestCase):
         self.assertEqual(r.error_kind, "REFUSED")
 
     def test_one_ip_ok_other_fails_gives_warning(self):
-        # Linux pe 127.0.0.2 bhi loopback hai: server sirf 127.0.0.1 pe bind hai -> .2 REFUSED
+        # 127.0.0.2 har OS pe loopback nahi hai (macOS pe timeout ho sakta hai); pehla failure mock karo.
         srv = socket.socket(); srv.bind(("127.0.0.1", 0)); srv.listen(1)
         t = parse_target(f"http://127.0.0.1:{srv.getsockname()[1]}")
-        r = tcp_layer.run(t, 5, prior=[dns_with("127.0.0.2", "127.0.0.1")])
+        real = tcp_layer.connect_one
+
+        def first_fails(ip, port, timeout):
+            if ip == "127.0.0.2":
+                return {"ip": ip, "ok": False, "ms": 0.1, "kind": "REFUSED",
+                        "message": "RST received: host is reachable but nothing listens on this port"}
+            return real(ip, port, timeout)
+
+        with mock.patch.object(tcp_layer, "connect_one", first_fails):
+            r = tcp_layer.run(t, 5, prior=[dns_with("127.0.0.2", "127.0.0.1")])
         srv.close()
         self.assertTrue(r.ok)
         self.assertEqual(r.data["connected_ip"], "127.0.0.1")
