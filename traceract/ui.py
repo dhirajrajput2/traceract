@@ -301,11 +301,10 @@ def _list_attr(obj, name: str) -> list:
     return value if isinstance(value, list) else []
 
 
-def _render_steps(lines: list[Text], steps: list, checks: list) -> None:
-    """Unified Next steps: commands first, old checks only if no commands, Verify last."""
+def _render_checks(lines: list[Text], steps: list, checks: list) -> None:
+    """Checks (read-only): Stage 16 command steps, fallback to old string checks."""
     cmd_steps = [s for s in steps if isinstance(s, dict) and s.get("command") and not s.get("label")]
-    verify_steps = [s for s in steps if isinstance(s, dict) and s.get("command") and s.get("label")]
-    if not (cmd_steps or checks or verify_steps):
+    if not (cmd_steps or checks):
         return
     lines.append(Text("Next steps (read-only, run yourself):", style="bold"))
     if cmd_steps:
@@ -313,10 +312,38 @@ def _render_steps(lines: list[Text], steps: list, checks: list) -> None:
             lines.append(Text(f"  {i}. {sanitize_text(str(st.get('command', '')))}"))
             if st.get("expect"):
                 lines.append(Text(f"     expect: {sanitize_text(str(st['expect']))}", style="dim"))
-    elif checks:
+    else:
         for i, step in enumerate(checks, 1):
             lines.append(Text(f"  {i}. {sanitize_text(str(step))}"))
-    for st in verify_steps:
+
+
+def _render_fix(lines: list[Text], fix_steps: list) -> None:
+    """Stage 17 fix steps: changes mark hote hain; cause unknown pe sirf diagnostics."""
+    if not fix_steps:
+        return
+    diag_only = all(isinstance(s, dict) and not s.get("changes_system") for s in fix_steps)
+    if diag_only:
+        lines.append(Text("Fix steps: none guessed - diagnostic only (read-only):", style="bold"))
+    else:
+        lines.append(Text("Fix steps (read-only here; only you run them; changes marked):", style="bold"))
+    for i, st in enumerate(fix_steps, 1):
+        if not isinstance(st, dict):
+            lines.append(Text(f"  {i}. {sanitize_text(str(st))}"))
+            continue
+        marker = "[CHANGES SYSTEM]" if st.get("changes_system") else "[read-only diagnostic]"
+        lines.append(Text(f"  {i}. {marker} {sanitize_text(str(st.get('command', '')))}"))
+        if st.get("changes"):
+            lines.append(Text(f"     changes: {sanitize_text(str(st['changes']))}", style="dim"))
+        if st.get("expect"):
+            lines.append(Text(f"     expect: {sanitize_text(str(st['expect']))}", style="dim"))
+        if st.get("undo"):
+            lines.append(Text(f"     undo: {sanitize_text(str(st['undo']))}", style="dim"))
+
+
+def _render_verify(lines: list[Text], steps: list) -> None:
+    for st in steps:
+        if not (isinstance(st, dict) and st.get("command") and st.get("label")):
+            continue
         lines.append(Text.assemble((f"{sanitize_text(str(st.get('label') or 'Verify:'))} ", "bold"),
                                    (sanitize_text(str(st.get("command", ""))), "")))
         if st.get("expect"):
@@ -334,7 +361,11 @@ def result_box(v, results: list[LayerResult], elapsed_ms: float | None = None) -
             h = http.data["hops"][-1]
             final = sanitize_text(f"  final answer: {h['status']} {h.get('reason') or ''}").rstrip()
         lines.append(Text.assemble(("ALL GOOD", "bold green"), (f"{final}   (total {fmt_time(total)})", "")))
-        _render_steps(lines, _list_attr(v, "next_steps"), [])
+        for note in v.notes[:3]:
+            lines.append(Text.assemble(("Heads-up: ", "bold yellow"), sanitize_text(note)))
+        _render_checks(lines, _list_attr(v, "next_steps"), [])
+        _render_fix(lines, _list_attr(v, "fix_steps"))
+        _render_verify(lines, _list_attr(v, "next_steps"))
         border = "green"
     else:
         lines.append(Text.assemble(("BROKE AT ", "bold red"), ((v.failed_layer or "?").upper(), "bold red")))
@@ -353,8 +384,10 @@ def result_box(v, results: list[LayerResult], elapsed_ms: float | None = None) -
             lines.append(Text("Likely causes:", style="bold"))
             for c in causes[:3]:
                 lines.append(Text(f"  - {sanitize_text(str(c))}"))
-        _render_steps(lines, _list_attr(v, "next_steps"), _list_attr(v, "next_checks"))
+        for note in v.notes[:3]:
+            lines.append(Text.assemble(("Heads-up: ", "bold yellow"), sanitize_text(note)))
+        _render_checks(lines, _list_attr(v, "next_steps"), _list_attr(v, "next_checks"))
+        _render_fix(lines, _list_attr(v, "fix_steps"))
+        _render_verify(lines, _list_attr(v, "next_steps"))
         border = "red"
-    for note in v.notes[:3]:
-        lines.append(Text.assemble(("Heads-up: ", "bold yellow"), sanitize_text(note)))
     return Panel(Group(*lines), title="RESULT", title_align="left", border_style=border, padding=(0, 1))

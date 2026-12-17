@@ -37,6 +37,8 @@ class Verdict:
     evidence: list[str] = field(default_factory=list)
     likely_causes: list[str] = field(default_factory=list)
     next_steps: list[dict] = field(default_factory=list)   # [{"command": str, "expect": str}]
+    # Stage 17: guided remediation; traceract only prints these, never runs them.
+    fix_steps: list[dict] = field(default_factory=list)    # [{"command","changes","expect","undo","changes_system"}]
 
 
 @dataclass
@@ -49,6 +51,7 @@ class _Finding:
     evidence: list[str] = field(default_factory=list)
     likely_causes: list[str] = field(default_factory=list)
     next_steps: list[dict] = field(default_factory=list)
+    fix_steps: list[dict] = field(default_factory=list)
     verify_expect: str = ""
 
 
@@ -122,6 +125,23 @@ def _step(command: str, expect: str) -> dict:
     return {"command": command, "expect": expect}
 
 
+def _fix_step(command: str, changes: str, expect: str, undo: str, changes_system: bool = True) -> dict:
+    """Stage 17: ek remediation step; changes_system True ho to output/JSON mein mark hota hai."""
+    return {"command": command, "changes": changes, "expect": expect, "undo": undo,
+            "changes_system": changes_system}
+
+
+def _diag_step(step: dict) -> dict:
+    """Cause unknown -> koi fix guess nahi; read-only diagnostic step hi."""
+    return _fix_step(step["command"],
+                     "nothing (read-only diagnostic; cause unknown, no fix guessed)",
+                     step.get("expect", ""), "not needed (read-only)", False)
+
+
+def _svc(service: str | None) -> str:
+    return service or "<service-name>"
+
+
 def _url_authority(host: str, port) -> str:
     return f"[{host}]:{port}" if ":" in host and not host.startswith("[") else f"{host}:{port}"
 
@@ -140,30 +160,83 @@ def _listen_step(port) -> dict:
                  "shows the listening process and bind address; empty means nothing is bound")
 
 
-def _service_step() -> dict:
+def _service_step(service: str | None = None) -> dict:
+    svc = _svc(service)
     if _windows():
-        return _step("Get-Service -Name <service-name>",
+        return _step(f"Get-Service -Name {svc}",
                      "Status shows Running or Stopped for the backend service")
-    return _step("systemctl status <service-name> --no-pager",
+    return _step(f"systemctl status {svc} --no-pager",
                  "Active: active (running) means the service is up; failed/inactive means it is down")
 
 
-def _logs_step(what: str = "service") -> dict:
+def _logs_step(what: str = "service", service: str | None = None) -> dict:
     if _windows():
         return _step("Get-Content -Path <log-file> -Tail 50",
                      f"look for crashes, restarts or errors in the {what} log near the time of the failure")
-    return _step("journalctl -u <service-name> -n 50 --no-pager",
+    svc = _svc(service)
+    return _step(f"journalctl -u {svc} -n 50 --no-pager",
                  f"look for crashes, restarts or errors in the {what} log near the time of the failure")
 
 
-def _upstream_config_step(up_host: str, up_port) -> dict:
+def _upstream_config_step(up_host: str, up_port, proxy_config: str | None = None) -> dict:
     if _windows():
-        return _step("Select-String -Path <proxy-config> -Pattern 'proxy_pass|upstream'",
-                     f"the proxy's configured upstream matches {up_host}:{up_port}; a different address means "
-                     "the proxy is not using it")
-    return _step("grep -RnE 'proxy_pass|upstream' /etc/nginx /etc/haproxy 2>/dev/null",
-                 f"the proxy's configured upstream matches {up_host}:{up_port}; a different address means "
-                 "the proxy is not using it")
+        cmd = (f"Select-String -Path \"{proxy_config}\" -Pattern 'proxy_pass|upstream'"
+               if proxy_config else "Select-String -Path <proxy-config> -Pattern 'proxy_pass|upstream'")
+    else:
+        cmd = (f"grep -nE 'proxy_pass|upstream' \"{proxy_config}\""
+               if proxy_config else "grep -RnE 'proxy_pass|upstream' /etc/nginx /etc/haproxy 2>/dev/null")
+    return _step(cmd, f"the proxy's configured upstream matches {up_host}:{up_port}; a different address means "
+                      "the proxy is not using it")
+
+
+def _start_service_fix(service: str | None = None) -> dict:
+    svc = _svc(service)
+    if _windows():
+        cmd, undo_cmd = f"Start-Service -Name {svc}", f"Stop-Service -Name {svc}"
+    else:
+        cmd, undo_cmd = f"systemctl start {svc}", f"systemctl stop {svc}"
+    return _fix_step(
+        cmd, f"starts the {svc} service (changes system state)",
+        f"{svc} is running and the expected port accepts TCP connections",
+        f"{undo_cmd} (or return the service to its previous state)", True)
+
+
+def _reload_fix(service: str | None = None, proxy_config: str | None = None) -> dict:
+    """Proxy reload: pehle config validate (`nginx -t`), tabhi reload; khud koi file edit nahi karta."""
+    svc = _svc(service)
+    config_test = f"nginx -t -c \"{proxy_config}\"" if proxy_config else "nginx -t"
+    if _windows():
+        cmd = f"{config_test}; if ($LASTEXITCODE -eq 0) {{ Restart-Service -Name {svc} }}"
+    else:
+        cmd = f"{config_test} && systemctl reload {svc}"
+    return _fix_step(
+        cmd, f"reloads {svc} with the updated proxy/certificate config only after '{config_test}' passes",
+        f"{config_test} succeeds and {svc} reloads cleanly",
+        "restore the previous config/certificate from backup and re-run the same validated reload", True)
+
+
+def _cafile_fix(host: str, port, scheme: str = "https") -> dict:
+    return _fix_step(
+        f"trace --cafile <ca-bundle.pem> {_url_for(host, port, scheme)}",
+        "nothing (read-only; tells traceract to trust that CA bundle for this check; TLS verification stays on)",
+        "the certificate verifies if the bundle contains the missing root CA",
+        "not needed (read-only)", False)
+
+
+def _certbot_renew_fix() -> dict:
+    return _fix_step(
+        "certbot renew",
+        "renews certificates that are due (writes certificate files under the ACME client's config)",
+        "the renewed certificate has a future expiry date and matches the hostname",
+        "restore the previous certificate files from backup before reloading", True)
+
+
+def _certbot_issue_fix(host: str) -> dict:
+    return _fix_step(
+        f"certbot certonly --cert-name <cert-name> -d {host}",
+        f"requests/replaces a certificate whose SAN includes {host} (writes certificate files and CA account data)",
+        f"the issued certificate lists {host} in its SAN list",
+        "certbot delete --cert-name <cert-name> (or restore the previous certificate from backup)", True)
 
 
 def _is_loopback(host: str, ips: list[str]) -> bool:
@@ -287,7 +360,8 @@ def _dns(r: LayerResult, ev: list[Evidence], host: str) -> _Finding:
 
 # ---------------------------------------------------------------- TCP
 
-def _tcp(r: LayerResult, ev: list[Evidence], host: str) -> _Finding:
+def _tcp(r: LayerResult, ev: list[Evidence], host: str, service: str | None = None,
+         proxy_config: str | None = None) -> _Finding:
     d = r.data or {}
     port = d.get("port", "?")
     attempts = d.get("attempts", [])
@@ -313,6 +387,7 @@ def _tcp(r: LayerResult, ev: list[Evidence], host: str) -> _Finding:
                 "A firewall or security group is rejecting with RST instead of silently dropping",
                 "The URL uses the wrong port or scheme"],
             next_steps=[_listen_step(port), _connect_step(host, port)],
+            fix_steps=[_start_service_fix(service)],
             verify_expect="TCP shows OK")
     if k == "TIMEOUT":
         private = bool(ips) and all(ipaddress.ip_address(i).is_private for i in ips)
@@ -335,8 +410,11 @@ def _tcp(r: LayerResult, ev: list[Evidence], host: str) -> _Finding:
              "Slow path? Retry with --timeout 20", f"{_trace_cmd('<ip>')} shows where packets stop"],
             evidence=_tcp_evidence(d, port),
             likely_causes=causes,
-            next_steps=[_connect_step(host, port),
-                        _step(_trace_cmd(host), "hops that stop answering show where packets are dropped")],
+            # Cause unknown (low confidence): koi fix guess nahi, sirf read-only diagnostics.
+            next_steps=[],
+            fix_steps=[_diag_step(_connect_step(host, port)),
+                       _diag_step(_step(_trace_cmd(host),
+                                        "hops that stop answering show where packets are dropped"))],
             verify_expect="TCP shows OK")
     if k == "UNREACHABLE":
         v6 = " An IPv6 address without working IPv6 connectivity gives exactly this." if any(":" in i for i in ips) else ""
@@ -357,7 +435,8 @@ def _tcp(r: LayerResult, ev: list[Evidence], host: str) -> _Finding:
 
 # ---------------------------------------------------------------- TLS
 
-def _tls(r: LayerResult, ev: list[Evidence], host: str, port: int = 443) -> _Finding:
+def _tls(r: LayerResult, ev: list[Evidence], host: str, port: int = 443, service: str | None = None,
+         proxy_config: str | None = None) -> _Finding:
     d = r.data or {}
     cert = d.get("cert") or {}
     k = r.error_kind
@@ -379,6 +458,7 @@ def _tls(r: LayerResult, ev: list[Evidence], host: str, port: int = 443) -> _Fin
                 "An old certificate is still served by one server behind a load balancer",
                 f"This probe checked {ip} only; other IPs of the host may differ"],
             next_steps=[_cert_step(host, port), _curl_step(host, port)],
+            fix_steps=[_certbot_renew_fix(), _reload_fix(service, proxy_config)],
             verify_expect="the certificate verifies")
     if k == "CERT_NOT_YET_VALID":
         return _Finding(
@@ -402,6 +482,7 @@ def _tls(r: LayerResult, ev: list[Evidence], host: str, port: int = 443) -> _Fin
                 "DNS points at a server serving a different site",
                 "The wildcard is too shallow (*.a.com does not cover x.y.a.com)"],
             next_steps=[_cert_step(host, port), _curl_step(host, port)],
+            fix_steps=[_certbot_issue_fix(host), _reload_fix(service, proxy_config)],
             verify_expect="the certificate verifies")
     if k == "SELF_SIGNED":
         return _Finding(
@@ -415,6 +496,8 @@ def _tls(r: LayerResult, ev: list[Evidence], host: str, port: int = 443) -> _Fin
                 "The server uses a self-signed certificate (common on dev/test servers)",
                 "No public or corporate CA issued the certificate"],
             next_steps=[_cert_step(host, port, show_chain=True), _curl_step(host, port)],
+            fix_steps=[_cafile_fix(host, port), _certbot_issue_fix(host),
+                       _reload_fix(service, proxy_config)],
             verify_expect="the certificate verifies")
     if k == "SELF_SIGNED_IN_CHAIN":
         return _Finding(
@@ -427,9 +510,8 @@ def _tls(r: LayerResult, ev: list[Evidence], host: str, port: int = 443) -> _Fin
             likely_causes=[
                 "The chain ends at a private/corporate root CA that is not in this machine's trust store",
                 "A TLS-inspecting proxy on this network is replacing the certificate"],
-            next_steps=[_cert_step(host, port, show_chain=True), _curl_step(host, port),
-                        _step(f"trace --cafile <ca-bundle.pem> {_url_for(host, port)}",
-                              "TLS verifies if the corporate root CA is in the bundle")],
+            next_steps=[_cert_step(host, port, show_chain=True), _curl_step(host, port)],
+            fix_steps=[_cafile_fix(host, port), _reload_fix(service, proxy_config)],
             verify_expect="the certificate verifies")
     if k == "UNTRUSTED_ISSUER":
         if d.get("public_bundle_ok") is True:
@@ -449,9 +531,8 @@ def _tls(r: LayerResult, ev: list[Evidence], host: str, port: int = 443) -> _Fin
                 likely_causes=[
                     "This machine's trust store cannot build the chain that the public bundle accepts",
                     "An outdated trust store, a TLS-inspecting proxy, or a missing enterprise root CA"],
-                next_steps=[_curl_step(host, port), _cert_step(host, port, show_chain=True),
-                            _step(f"trace --cafile <ca-bundle.pem> {_url_for(host, port)}",
-                                  "TLS verifies if the bundle contains the missing root CA")],
+                next_steps=[_curl_step(host, port), _cert_step(host, port, show_chain=True)],
+                fix_steps=[_cafile_fix(host, port)],
                 verify_expect="the certificate verifies")
         bundle_note = (" A public CA bundle also could not verify it, which points at the served chain (for "
                        "example a missing intermediate) rather than only at this machine's store."
@@ -471,9 +552,10 @@ def _tls(r: LayerResult, ev: list[Evidence], host: str, port: int = 443) -> _Fin
                 "The server does not send the full intermediate certificate chain",
                 "The certificate is from a private/corporate CA or self-signed, and not trusted by this machine",
                 "A TLS-inspecting proxy or an outdated trust store is on this network/machine"],
-            next_steps=[_cert_step(host, port, show_chain=True), _curl_step(host, port),
-                        _step(f"trace --cafile <ca-bundle.pem> {_url_for(host, port)}",
-                              "TLS verifies if the missing CA root is in the bundle")],
+            # Missing intermediate vs private CA yahan alag nahi ho sakte: koi fix guess nahi, diagnostics only.
+            next_steps=[],
+            fix_steps=[_diag_step(_cert_step(host, port, show_chain=True)),
+                       _diag_step(_curl_step(host, port))],
             verify_expect="the certificate verifies")
     if k == "CERT_REVOKED":
         return _Finding("Certificate was revoked", "The issuing CA revoked this certificate.", "high", [],
@@ -590,7 +672,8 @@ def _cloudflare_52x(status: int, ev: list[Evidence], edges: list[str]) -> _Findi
 
 
 def _http_status(status: int, reason: str, ev: list[Evidence], upstream: dict | None = None,
-                 host: str = "the host", port: int = 443, scheme: str = "https") -> _Finding:
+                 host: str = "the host", port: int = 443, scheme: str = "https",
+                 service: str | None = None, proxy_config: str | None = None) -> _Finding:
     block = [e for e in ev if e.role == "waf" and e.signal.startswith("body matches")]
     edges = _edges(ev)
     via = f" via {', '.join(edges)}" if edges else ""
@@ -648,8 +731,8 @@ def _http_status(status: int, reason: str, ev: list[Evidence], upstream: dict | 
             up_port = up.get("port")
             up_target = _url_authority(up_host, up_port)
             reason_txt = f"{up.get('kind') or 'ERROR'}: {up.get('message') or 'no detail'}"
-            up_steps = [_listen_step(up_port), _service_step(), _logs_step("service/app"),
-                        _upstream_config_step(up_host, up_port)]
+            up_steps = [_listen_step(up_port), _service_step(service), _logs_step("service/app", service),
+                        _upstream_config_step(up_host, up_port, proxy_config)]
             if up.get("ok"):
                 where = f" at {', '.join(edges)}" if edges else ""
                 return _Finding(
@@ -670,6 +753,7 @@ def _http_status(status: int, reason: str, ev: list[Evidence], upstream: dict | 
                         "The app behind the proxy failed while handling the request (crash, restart, bad HTTP "
                         "reply, wrong Host/SNI)"],
                     next_steps=up_steps,
+                    fix_steps=[_reload_fix(service, proxy_config)],
                     verify_expect="HTTP no longer returns 502 and the --upstream probe connects")
             where = f" at {', '.join(edges)}" if edges else ""
             return _Finding(
@@ -689,12 +773,14 @@ def _http_status(status: int, reason: str, ev: list[Evidence], upstream: dict | 
                     "Other possibility: the backend is down/on the wrong port, or the proxy points at a "
                     "different upstream address"],
                 next_steps=up_steps,
+                fix_steps=[_start_service_fix(service)],
                 verify_expect="HTTP no longer returns 502 and the --upstream probe connects")
         up_causes = ["The upstream/backend service is down, crashed, or not listening on the configured port",
                      "The proxy points at the wrong upstream host/port or protocol (HTTP vs HTTPS)"]
-        up_steps = [_step(f"trace --upstream <backend-host>:<backend-port> {_url_for(host, port, scheme)}",
-                          "adds a TCP reachability line for the backend from this server"),
-                    _logs_step("proxy")]
+        diag_steps = [_diag_step(_step(
+            f"trace --upstream <backend-host>:<backend-port> {_url_for(host, port, scheme)}",
+            "adds a TCP reachability line for the backend from this server")),
+            _diag_step(_logs_step("proxy", service))]
         if not edges:
             return _Finding(
                 "Bad gateway (502), but no proxy was identified",
@@ -706,7 +792,8 @@ def _http_status(status: int, reason: str, ev: list[Evidence], upstream: dict | 
                 evidence=base_evidence,
                 likely_causes=(["No proxy/CDN was identified; the origin app may send 502 itself, or a hidden "
                                 "proxy is in front"] + up_causes),
-                next_steps=up_steps + [_curl_step(host, port, scheme)],
+                next_steps=[],
+                fix_steps=diag_steps + [_diag_step(_curl_step(host, port, scheme))],
                 verify_expect="HTTP no longer returns 502 and the --upstream probe connects")
         return _Finding(
             f"Bad gateway (502) at {', '.join(edges)}: the origin gave it a bad reply",
@@ -717,7 +804,8 @@ def _http_status(status: int, reason: str, ev: list[Evidence], upstream: dict | 
                                                "Check the edge-to-origin protocol and port"],
             evidence=base_evidence,
             likely_causes=up_causes + ["The edge is alive; the failure is on the leg behind it"],
-            next_steps=up_steps + [_curl_step(host, port, scheme)],
+            next_steps=[],
+            fix_steps=diag_steps + [_diag_step(_curl_step(host, port, scheme))],
             verify_expect="HTTP no longer returns 502 and the --upstream probe connects")
     if status == 503:
         return _Finding(
@@ -746,7 +834,8 @@ def _http_status(status: int, reason: str, ev: list[Evidence], upstream: dict | 
 
 
 def _http(r: LayerResult, ev: list[Evidence], host: str, upstream: dict | None = None,
-          port: int = 443, scheme: str = "https") -> _Finding:
+          port: int = 443, scheme: str = "https", service: str | None = None,
+          proxy_config: str | None = None) -> _Finding:
     k = r.error_kind or ""
     edges = _edges(ev)
     # C11: failed hop pehla bhi ho sakta hai. "redirect target" tabhi likho jab pehle hop ka jawab aa chuka ho.
@@ -759,7 +848,8 @@ def _http(r: LayerResult, ev: list[Evidence], host: str, upstream: dict | None =
     if k.startswith("HTTP_") and k[5:].isdigit():
         hop = _last_hop(r)
         return _http_status(int(k[5:]), (hop or {}).get("reason", ""), ev,
-                            upstream=upstream, host=host, port=port, scheme=scheme)
+                            upstream=upstream, host=host, port=port, scheme=scheme,
+                            service=service, proxy_config=proxy_config)
     if k == "TIMEOUT":
         if after_redirect:
             return _Finding(
@@ -931,7 +1021,8 @@ def _ran_summary(strip: list[dict], redirects: int) -> str:
 
 def build_verdict(results: list[LayerResult], evidence: list[Evidence] | None = None,
                   target: Target | None = None, upstream: dict | None = None,
-                  command: str | None = None) -> Verdict:
+                  command: str | None = None, service: str | None = None,
+                  proxy_config: str | None = None) -> Verdict:
     evidence = evidence or []
     host = target.host if target else "the host"
     port = target.port if target else 443
@@ -960,9 +1051,12 @@ def build_verdict(results: list[LayerResult], evidence: list[Evidence] | None = 
         return Verdict(ok=True, strip=strip, headline=head, why=why.strip(), notes=notes, next_steps=steps)
 
     if failed.layer == "tls":
-        finding = _tls(failed, evidence, host, port=port)
+        finding = _tls(failed, evidence, host, port=port, service=service, proxy_config=proxy_config)
     elif failed.layer == "http":
-        finding = _http(failed, evidence, host, upstream=upstream, port=port, scheme=scheme)
+        finding = _http(failed, evidence, host, upstream=upstream, port=port, scheme=scheme,
+                        service=service, proxy_config=proxy_config)
+    elif failed.layer == "tcp":
+        finding = _tcp(failed, evidence, host, service=service, proxy_config=proxy_config)
     else:
         finding = _HANDLERS.get(failed.layer, _http)(failed, evidence, host)
     steps = list(finding.next_steps)
@@ -974,4 +1068,5 @@ def build_verdict(results: list[LayerResult], evidence: list[Evidence] | None = 
         ok=False, strip=strip, failed_layer=failed.layer, code=failed.error_kind,
         headline=finding.headline, why=finding.why, confidence=finding.confidence,
         based_on=finding.based_on, next_checks=finding.checks, notes=notes,
-        evidence=finding.evidence, likely_causes=finding.likely_causes, next_steps=steps)
+        evidence=finding.evidence, likely_causes=finding.likely_causes, next_steps=steps,
+        fix_steps=finding.fix_steps)

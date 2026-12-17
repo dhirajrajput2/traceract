@@ -71,27 +71,48 @@ def to_markdown(target: Target, results: list[LayerResult], evidence: list[Evide
         out += ["Evidence:"] + [f"- {sanitize_text(e)}" for e in verdict.evidence] + [""]
     if verdict.likely_causes:
         out += ["Likely causes:"] + [f"- {sanitize_text(c)}" for c in verdict.likely_causes] + [""]
+    if verdict.notes:
+        out += ["Notes:"] + [f"- {sanitize_text(n)}" for n in verdict.notes] + [""]
     cmd_steps = [s for s in verdict.next_steps
                  if isinstance(s, dict) and s.get("command") and not s.get("label")]
     verify_steps = [s for s in verdict.next_steps
                     if isinstance(s, dict) and s.get("command") and s.get("label")]
-    if cmd_steps or verdict.next_checks or verify_steps:
-        out.append("Next steps (read-only, not run by traceract):")
+    if cmd_steps or verdict.next_checks:
+        out.append("Next steps (read-only, not run by traceract) - checks:")
         if cmd_steps:
             for i, st in enumerate(cmd_steps, 1):
                 cmd = sanitize_text(str(st.get("command", "")))
                 expect = sanitize_text(str(st.get("expect", "")))
                 out.append(f"{i}. `{cmd}`" + (f" — expect: {expect}" if expect else ""))
-        elif verdict.next_checks:
+        else:
             out += [f"{i}. {sanitize_text(c)}" for i, c in enumerate(verdict.next_checks, 1)]
-        for st in verify_steps:
-            label = sanitize_text(str(st.get("label") or "Verify:"))
-            cmd = sanitize_text(str(st.get("command", "")))
-            expect = sanitize_text(str(st.get("expect", "")))
-            out.append(f"{label} `{cmd}`" + (f" — expect: {expect}" if expect else ""))
         out.append("")
-    if verdict.notes:
-        out += ["Notes:"] + [f"- {sanitize_text(n)}" for n in verdict.notes] + [""]
+    fix_steps = verdict.fix_steps
+    if fix_steps:
+        diag_only = all(isinstance(s, dict) and not s.get("changes_system") for s in fix_steps)
+        out.append("Fix steps (none guessed - diagnostic only, read-only):" if diag_only
+                   else "Fix steps (read-only; traceract never runs them; changes marked):")
+        for i, st in enumerate(fix_steps, 1):
+            if not isinstance(st, dict):
+                out.append(f"{i}. {sanitize_text(str(st))}")
+                continue
+            marker = "CHANGES SYSTEM" if st.get("changes_system") else "read-only diagnostic"
+            cmd = sanitize_text(str(st.get("command", "")))
+            out.append(f"{i}. **[{marker}]** `{cmd}`")
+            if st.get("changes"):
+                out.append(f"   - changes: {sanitize_text(str(st['changes']))}")
+            if st.get("expect"):
+                out.append(f"   - expect: {sanitize_text(str(st['expect']))}")
+            if st.get("undo"):
+                out.append(f"   - undo: {sanitize_text(str(st['undo']))}")
+        out.append("")
+    for st in verify_steps:
+        label = sanitize_text(str(st.get("label") or "Verify:"))
+        cmd = sanitize_text(str(st.get("command", "")))
+        expect = sanitize_text(str(st.get("expect", "")))
+        out.append(f"{label} `{cmd}`" + (f" — expect: {expect}" if expect else ""))
+    if verify_steps:
+        out.append("")
 
     out += ["## Path", "", f"`{sanitize_text(format_path(build_path(results, evidence)))}`", "",
             f"_{sanitize_text(LEGEND)}_", "",

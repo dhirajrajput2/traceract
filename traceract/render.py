@@ -209,13 +209,17 @@ def render_verdict(v) -> None:
         console.print("  [bold]likely causes:[/bold]")
         for c in causes:
             console.print(f"    - {escape(sanitize_text(str(c)))}")
+    for n in v.notes:
+        console.print(f"  [yellow]note:[/yellow] {escape(sanitize_text(n))}")
     steps = getattr(v, "next_steps", None)
     steps = steps if isinstance(steps, list) else []
     checks = getattr(v, "next_checks", None)
     checks = checks if isinstance(checks, list) else []
+    fix_steps = getattr(v, "fix_steps", None)
+    fix_steps = fix_steps if isinstance(fix_steps, list) else []
     cmd_steps = [s for s in steps if isinstance(s, dict) and s.get("command") and not s.get("label")]
     verify_steps = [s for s in steps if isinstance(s, dict) and s.get("command") and s.get("label")]
-    if cmd_steps or checks or verify_steps:
+    if cmd_steps or checks:
         console.print("  [bold]next steps (read-only, run yourself):[/bold]")
         if cmd_steps:
             for i, st in enumerate(cmd_steps, 1):
@@ -223,17 +227,34 @@ def render_verdict(v) -> None:
                 console.print(f"    {i}. [cyan]{escape(cmd)}[/cyan]")
                 if st.get("expect"):
                     console.print(f"       [dim]expect: {escape(sanitize_text(str(st['expect'])))}[/dim]")
-        elif checks:
+        else:
             for i, c in enumerate(checks, 1):
                 console.print(f"    {i}. {escape(sanitize_text(str(c)))}")
-        for st in verify_steps:
-            label = sanitize_text(str(st.get("label") or "Verify:"))
+    if fix_steps:
+        diag_only = all(isinstance(s, dict) and not s.get("changes_system") for s in fix_steps)
+        heading = ("fix steps: none guessed - diagnostic only (read-only):" if diag_only
+                   else "fix steps (read-only here; only you run them; changes marked):")
+        console.print(f"  [bold]{heading}[/bold]")
+        for i, st in enumerate(fix_steps, 1):
+            if not isinstance(st, dict):
+                console.print(f"    {i}. {escape(sanitize_text(str(st)))}")
+                continue
+            marker = "[CHANGES SYSTEM]" if st.get("changes_system") else "[read-only diagnostic]"
             cmd = sanitize_text(str(st.get("command", "")))
-            console.print(f"    [bold]{escape(label)}[/bold] [cyan]{escape(cmd)}[/cyan]")
+            style = "bold yellow" if st.get("changes_system") else "dim"
+            console.print(f"    {i}. [{style}]{escape(marker)}[/{style}] [cyan]{escape(cmd)}[/cyan]")
+            if st.get("changes"):
+                console.print(f"       [dim]changes: {escape(sanitize_text(str(st['changes'])))}[/dim]")
             if st.get("expect"):
                 console.print(f"       [dim]expect: {escape(sanitize_text(str(st['expect'])))}[/dim]")
-    for n in v.notes:
-        console.print(f"  [yellow]note:[/yellow] {escape(sanitize_text(n))}")
+            if st.get("undo"):
+                console.print(f"       [dim]undo: {escape(sanitize_text(str(st['undo'])))}[/dim]")
+    for st in verify_steps:
+        label = sanitize_text(str(st.get("label") or "Verify:"))
+        cmd = sanitize_text(str(st.get("command", "")))
+        console.print(f"    [bold]{escape(label)}[/bold] [cyan]{escape(cmd)}[/cyan]")
+        if st.get("expect"):
+            console.print(f"       [dim]expect: {escape(sanitize_text(str(st['expect'])))}[/dim]")
     console.print()
 
 

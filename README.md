@@ -27,7 +27,7 @@ Without installing: `pip install -r requirements.txt`, then `python -m traceract
 ## Usage
 
 ```
-trace <url> [-d] [--timeout SECONDS] [--cafile FILE.pem] [--upstream HOST:PORT] [--no-anim] [--report FILE.json] [--md FILE.md]
+trace <url> [-d] [--timeout SECONDS] [--cafile FILE.pem] [--upstream HOST:PORT] [--service NAME] [--proxy-config PATH] [--no-anim] [--report FILE.json] [--md FILE.md]
 ```
 
 | option | meaning |
@@ -36,6 +36,8 @@ trace <url> [-d] [--timeout SECONDS] [--cafile FILE.pem] [--upstream HOST:PORT] 
 | `--timeout` | shared wall-clock budget per layer in seconds, `0 < t <= 300` (default 5). Everything a layer does shares it: DNS A/AAAA plus the NS walk, all TCP attempts, both TLS handshakes, every redirect hop. A full run is **not** strictly bounded to 4×: the budget is cooperative (not a watchdog), and name resolution (`getaddrinfo`) has no portable timeout in the stdlib. Slow paths need `--timeout 20`. |
 | `--cafile FILE` | PEM CA bundle used for TLS verification, for a private or enterprise CA. The file is validated when the options are parsed: a missing, empty, unreadable or non-PEM file is an input error (exit code `2`) naming the file, and never silently falls back to the system trust store. There is no flag to disable verification. |
 | `--upstream HOST:PORT` | run this on the server: when the trace ends in HTTP 502, traceract makes one read-only TCP connect to this upstream and reports whether it is reachable (refused, timed out, ok) in the verdict. |
+| `--service NAME` | use this service name in printed fix/check commands instead of `<service-name>` |
+| `--proxy-config PATH` | use this proxy config path in printed check/validate/reload commands instead of placeholders |
 | `-d`, `--details` | show every field of every layer, not just the short summary |
 | `--no-anim` | no live animation (it is switched off by itself when output is a pipe or a file) |
 | `--report FILE` | full raw result as JSON |
@@ -107,6 +109,12 @@ lists **evidence**, **likely causes** and **next steps** (a read-only command pe
 same fields appear in the CLI output, the JSON report and the Markdown report; traceract prints commands and
 never runs them. With `--upstream HOST:PORT`, a 502 verdict also says whether that upstream accepted a TCP
 connection.
+
+For the same cases, verdicts now also include **fix steps** (command, what it changes, expected result and how to
+undo it). Steps that change the system are marked; config is validated before reload (for example `nginx -t`).
+When the cause is unknown, only read-only diagnostic steps are shown. Traceract prints commands and never runs
+them, and never suggests disabling TLS verification. Output order is diagnosis, checks, fix, verify; the same
+fields appear in CLI, JSON and Markdown.
 
 ### `--details`
 

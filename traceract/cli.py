@@ -90,6 +90,10 @@ def _build_parser() -> argparse.ArgumentParser:
                    help="PEM CA bundle for TLS verification (private/enterprise CAs)")
     p.add_argument("--upstream", metavar="HOST:PORT", type=host_port,
                    help="TCP-check this upstream when the trace ends in HTTP 502 (run on the server)")
+    p.add_argument("--service", metavar="NAME",
+                   help="service name used in printed fix commands instead of <service-name>")
+    p.add_argument("--proxy-config", metavar="PATH",
+                   help="proxy config path used in printed check/validate/reload commands")
     p.add_argument("--report", metavar="FILE", help="save the full raw result as JSON")
     p.add_argument("--md", metavar="FILE", help="save a readable markdown report")
     p.add_argument("-d", "--details", action="store_true",
@@ -165,7 +169,8 @@ def _run(argv: list[str] | None = None) -> int:
     if args.upstream and any(r.layer == "http" and not r.ok and r.error_kind == "HTTP_502" for r in results):
         up_host, up_port = args.upstream
         upstream = tcp_layer.probe(up_host, up_port, args.timeout)
-    verdict = build_verdict(results, evidence, target, upstream=upstream, command=_trace_command(argv))
+    verdict = build_verdict(results, evidence, target, upstream=upstream, command=_trace_command(argv),
+                            service=args.service, proxy_config=args.proxy_config)
 
     if args.details:
         console.print("[bold]DETAILS[/bold]  [dim](every layer, in full)[/dim]")
