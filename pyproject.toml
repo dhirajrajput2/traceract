@@ -16,6 +16,7 @@ dependencies = [
 ]
 
 [project.scripts]
+traceract = "traceract.cli:main"
 trace = "traceract.cli:main"
 
 [tool.setuptools.packages.find]

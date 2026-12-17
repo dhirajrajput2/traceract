@@ -12,7 +12,7 @@ from dataclasses import asdict
 
 from rich.live import Live
 
-from . import fixexec
+from . import __version__, fixexec
 from .detect.engine import SignatureError, detect
 from .layers import tcp_layer, tls_layer
 from .pipeline import run_pipeline
@@ -84,6 +84,7 @@ def host_port(text: str) -> tuple[str, int]:
 
 def _build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="trace", description="Trace a request layer by layer.")
+    p.add_argument("--version", action="version", version=f"traceract {__version__}")
     p.add_argument("url", nargs="?", help="e.g. https://example.com or example.com:8443/path")
     p.add_argument("--timeout", type=positive_timeout, default=5.0,
                    help=f"per-layer time budget in seconds, 0 < t <= {MAX_TIMEOUT:.0f} (default 5)")

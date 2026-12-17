@@ -15,14 +15,24 @@ happens inside a CDN. It only reports what the path shows, and says how sure it 
 Python 3.11+ (developed on 3.12; the suite uses local sockets and needs no internet). Stage 14 was verified
 on Windows only — POSIX was not re-run in that session.
 
+From a checkout (gives you both `traceract` and `trace` commands):
+
 ```powershell
 python -m venv .venv
 .venv\Scripts\Activate.ps1          # Linux/macOS: source .venv/bin/activate
-pip install -e .                      # gives you the `trace` command
-trace example.com
+pip install .                         # or editable: pip install -e .
+traceract --version
+traceract example.com
 ```
 
-Without installing: `pip install -r requirements.txt`, then `python -m traceract example.com`.
+With pipx (installs the same `traceract` command in its own environment):
+
+```powershell
+pipx install .
+```
+
+For local development without installing: `pip install -r requirements.txt`, then `python -m traceract example.com`.
+The local browser UI is available with `traceract --web` (or `python -m traceract --web`).
 
 ## Usage
 
@@ -34,6 +44,7 @@ python -m traceract --web [--port 8765]
 | option | meaning |
 |---|---|
 | `url` | `https://example.com`, `example.com` (https assumed), `http://host:8080/path`, `https://[::1]:8443/`; a trailing DNS root dot is normalized (`www.python.org.` is `www.python.org`) |
+| `--version` | print the traceract version (`traceract 0.1.0`) and exit |
 | `--timeout` | shared wall-clock budget per layer in seconds, `0 < t <= 300` (default 5). Everything a layer does shares it: DNS A/AAAA plus the NS walk, all TCP attempts, both TLS handshakes, every redirect hop. A full run is **not** strictly bounded to 4×: the budget is cooperative (not a watchdog), and name resolution (`getaddrinfo`) has no portable timeout in the stdlib. Slow paths need `--timeout 20`. |
 | `--cafile FILE` | PEM CA bundle used for TLS verification, for a private or enterprise CA. The file is validated when the options are parsed: a missing, empty, unreadable or non-PEM file is an input error (exit code `2`) naming the file, and never silently falls back to the system trust store. There is no flag to disable verification. |
 | `--upstream HOST:PORT` | run this on the server: when the trace ends in HTTP 502, traceract makes one read-only TCP connect to this upstream and reports whether it is reachable (refused, timed out, ok) in the verdict. |
