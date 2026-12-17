@@ -39,6 +39,18 @@ def make_cert(cn, sans, issuer_cert=None, issuer_key=None, days=(-1, 30), is_ca=
          .add_extension(x509.BasicConstraints(ca=is_ca, path_length=None), critical=True)
          .add_extension(x509.SubjectKeyIdentifier.from_public_key(pub), critical=False)
          .add_extension(x509.AuthorityKeyIdentifier.from_issuer_public_key(issuer_pub), critical=False))
+    if is_ca:
+        b = b.add_extension(x509.KeyUsage(
+            digital_signature=False, content_commitment=False, key_encipherment=False,
+            data_encipherment=False, key_agreement=False, key_cert_sign=True, crl_sign=True,
+            encipher_only=False, decipher_only=False), critical=True)
+    else:
+        b = b.add_extension(x509.KeyUsage(
+            digital_signature=True, content_commitment=False, key_encipherment=True,
+            data_encipherment=False, key_agreement=False, key_cert_sign=False, crl_sign=False,
+            encipher_only=False, decipher_only=False), critical=True)
+        b = b.add_extension(x509.ExtendedKeyUsage([x509.oid.ExtendedKeyUsageOID.SERVER_AUTH]),
+                            critical=False)
     names = [x509.DNSName(s) for s in (sans or [])]
     names += [x509.IPAddress(ipaddress.ip_address(i)) for i in (ip_sans or [])]
     if names:
